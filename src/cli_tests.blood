@@ -1,0 +1,218 @@
+namespace phone_cli_blood
+
+test "cli parses global flags anywhere in argv" {
+    let args1: Vec<str> = ["snapshot", "-i", "--device", "emulator-5578", "--json", "--session=s1"]
+    let p1 = parse_cli_args(args1)?
+    assert p1.global.device == .Some("emulator-5578")
+    assert p1.global.session == .Some("s1")
+    assert p1.global.json
+    assert p1.command is CliCommand.Snapshot { interactive: true }
+
+    let args2: Vec<str> = ["-d", "emulator-5578", "--id", "demo", "tree"]
+    let p2 = parse_cli_args(args2)?
+    assert p2.global.device == .Some("emulator-5578")
+    assert p2.global.session == .Some("demo")
+    assert !p2.global.json
+    assert p2.command is CliCommand.Snapshot { interactive: false }
+
+    let args3: Vec<str> = ["--wda-url=http://127.0.0.1:8100", "--version"]
+    let p3 = parse_cli_args(args3)?
+    assert p3.global.wda_url == .Some("http://127.0.0.1:8100")
+    assert p3.command is CliCommand.Version
+}
+
+test "cli parses tap ref coords and declarative selectors" {
+    let p_ref = parse_cli_args(["tap", "e3", "--seq", "2"])?
+    assert p_ref.command is CliCommand.Tap {
+        spec: TapSpec { target: Target.Ref { ref_id: "e3", seq: .Some(2) } }
+    }
+
+    let p_xy = parse_cli_args(["tap", "120", "450"])?
+    assert p_xy.command is CliCommand.Tap {
+        spec: TapSpec { target: Target.Coords { point: Point { x: 120, y: 450 } } }
+    }
+
+    let p_sel = parse_cli_args(["tap", "--text", "Network & internet", "--index", "0"])?
+    if p_sel.command is CliCommand.Tap { spec } {
+        if spec.target is Target.Selector { selector } {
+            assert selector.kind == SelectorKind.Text
+            assert selector.value == "Network & internet"
+            assert selector.index == .Some(0)
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+
+    let bad_mix = false
+    try {
+        let _ = parse_cli_args(["tap", "100", "200", "--seq", "1"])?
+    } catch {
+        CliError { exit_code, .. } => { bad_mix = exit_code == EXIT_BAD_REQUEST }
+    }
+    assert bad_mix
+}
+
+test "cli parses type swipe scroll press open and screenshot" {
+    let p_type = parse_cli_args(["type", "hello world", "--ref", "e1", "--seq", "3", "--clear", "--submit"])?
+    if p_type.command is CliCommand.Type { spec } {
+        assert spec.text == "hello world"
+        assert spec.clear
+        assert spec.submit
+        assert spec.target == .Some(Target.Ref { ref_id: "e1", seq: .Some(3) })
+    } else {
+        assert false
+    }
+
+    let p_sw1 = parse_cli_args(["swipe", "up", "--ms", "450"])?
+    assert p_sw1.command is CliCommand.Swipe {
+        spec: SwipeSpec.Directed { direction: Direction.Up, duration_ms: 450 }
+    }
+
+    let p_sw2 = parse_cli_args(["swipe", "100", "800", "100", "200", "--ms=250"])?
+    assert p_sw2.command is CliCommand.Swipe {
+        spec: SwipeSpec.Coords {
+            start: Point { x: 100, y: 800 },
+            end: Point { x: 100, y: 200 },
+            duration_ms: 250,
+        }
+    }
+
+    let p_sc = parse_cli_args(["scroll", "down", "--amount", "0.5"])?
+    if p_sc.command is CliCommand.Scroll { direction, amount } {
+        assert direction == Direction.Down
+        assert amount == 0.5
+    } else {
+        assert false
+    }
+
+    let bad_amt = false
+    try {
+        let _ = parse_cli_args(["scroll", "down", "--amount", "0.01"])?
+    } catch {
+        CliError { exit_code, .. } => { bad_amt = exit_code == EXIT_BAD_REQUEST }
+    }
+    assert bad_amt
+
+    let p_pr = parse_cli_args(["press", "volume-up"])?
+    assert p_pr.command is CliCommand.Press { key: "volume-up" }
+
+    let p_open = parse_cli_args(["open", "https://example.com"])?
+    assert p_open.command is CliCommand.Open { target: "https://example.com" }
+
+    let p_ss = parse_cli_args(["screenshot", "/tmp/out.png", "--base64"])?
+    assert p_ss.command is CliCommand.Screenshot { path: .Some("/tmp/out.png"), base64: true }
+}
+
+test "scroll geometry inverts finger swipe direction and base64 encodes RFC 4648" {
+    let sz = ScreenSize { width: 1080, height: 2400 }
+    let (s_down, e_down) = scroll_points_for_direction(Direction.Down, sz, 0.6)
+    assert s_down.x == 540
+    assert e_down.x == 540
+    assert s_down.y > e_down.y
+
+    let (s_up, e_up) = scroll_points_for_direction(Direction.Up, sz, 0.6)
+    assert s_up.y < e_up.y
+
+    assert encode_base64([0x89u8, 0x50u8, 0x4Eu8, 0x47u8]) == "iVBORw=="
+    assert encode_base64([102u8, 111u8, 111u8]) == "Zm9v"
+    assert encode_base64([102u8]) == "Zg=="
+}
+
+test "snapshot compact formatting preserves stamped refs under -i filter" {
+    let snap = SnapshotScreen {
+        seq: 1,
+        size: .Some(ScreenSize { width: 1080, height: 2400 }),
+        app: .Some("com.android.settings"),
+        elements: [
+            InteractElement {
+                ref_id: .Some("e0"),
+                frame: Frame { x: 0, y: 0, width: 1080, height: 100 },
+                text: .Some("Settings"),
+                class_name: "android.widget.TextView",
+                interactive: false,
+            },
+            InteractElement {
+                ref_id: .Some("e1"),
+                frame: Frame { x: 20, y: 120, width: 1040, height: 140 },
+                text: .Some("Network & internet"),
+                class_name: "android.widget.LinearLayout",
+                interactive: true,
+            },
+        ],
+    }
+    let full = format_snapshot_compact(snap, false)
+    assert full.contains("seq=1 app=com.android.settings screen=1080x2400")
+    assert full.contains("[e0] text \"Settings\"")
+    assert full.contains("[e1] view \"Network & internet\"")
+
+    let only_i = format_snapshot_compact(snap, true)
+    assert !only_i.contains("[e0]")
+    assert only_i.contains("[e1] view \"Network & internet\"")
+}
+
+test "default session key and URL target detection work cleanly" {
+    assert default_session_key(Platform.Android, "emulator-5578") == "android-emulator-5578"
+    assert default_session_key(Platform.Ios, "http://127.0.0.1:8100") == "ios-http___127_0_0_1_8100"
+    assert is_url_target("https://example.com/path")
+    assert is_url_target("mailto:test@example.com")
+    assert !is_url_target("com.android.settings")
+    assert !is_url_target("settings")
+}
+
+test "cli parses read global format compact markdown md json and mcp subcommand" {
+    let p_read = parse_cli_args(["read", "-i"])?
+    assert p_read.command is CliCommand.Read { interactive: true }
+    assert p_read.global.format == .None
+    assert !p_read.global.json
+
+    let p_md = parse_cli_args(["snapshot", "--format", "md", "-i"])?
+    assert p_md.command is CliCommand.Snapshot { interactive: true }
+    assert p_md.global.format == .Some(OutputFormat.Markdown)
+    assert !p_md.global.json
+
+    let p_md_full = parse_cli_args(["--format=markdown", "snapshot"])?
+    assert p_md_full.command is CliCommand.Snapshot { interactive: false }
+    assert p_md_full.global.format == .Some(OutputFormat.Markdown)
+
+    let p_json = parse_cli_args(["devices", "--format", "json"])?
+    assert p_json.command is CliCommand.Devices
+    assert p_json.global.format == .Some(OutputFormat.Json)
+    assert p_json.global.json
+
+    let p_fmt = parse_cli_args(["format", "--file", "bench/fixtures/medium_feed.xml", "--format", "default"])?
+    if p_fmt.command is CliCommand.Format { spec } {
+        assert spec.fmt_mode == "default"
+    } else {
+        assert false
+    }
+
+    let p_fmt_md = parse_cli_args(["format", "--file", "bench/fixtures/medium_feed.xml", "--format", "md"])?
+    if p_fmt_md.command is CliCommand.Format { spec } {
+        assert spec.fmt_mode == "markdown"
+    } else {
+        assert false
+    }
+
+    let p_mcp = parse_cli_args(["mcp", "--device", "emulator-5554", "--session", "agent-1"])?
+    assert p_mcp.command is CliCommand.Mcp
+    assert p_mcp.global.device == .Some("emulator-5554")
+    assert p_mcp.global.session == .Some("agent-1")
+
+    let bad_fmt = false
+    try {
+        let _ = parse_cli_args(["snapshot", "--format", "yaml"])?
+    } catch {
+        CliError { exit_code, .. } => { bad_fmt = exit_code == EXIT_BAD_REQUEST }
+    }
+    assert bad_fmt
+
+    let bad_mcp = false
+    try {
+        let _ = parse_cli_args(["mcp", "extra"])?
+    } catch {
+        CliError { exit_code, .. } => { bad_mcp = exit_code == EXIT_BAD_REQUEST }
+    }
+    assert bad_mcp
+}

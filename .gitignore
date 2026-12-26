@@ -1,0 +1,13 @@
+# Blood compiler store and caches
+.blood/
+
+# Compiled release and dev binaries
+/blood-phone
+/phone-cli-blood
+*.exe
+
+# Temporary benchmark artifacts
+bench/out/
+*.a
+*.o
+*.tmp

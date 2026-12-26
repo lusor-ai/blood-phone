@@ -1,0 +1,44 @@
+{
+  "name": "blood-phone",
+  "version": "0.1.0",
+  "mcpName": "io.github.lusor-ai/blood-phone",
+  "description": "Pure-Blood single-binary CLI and stdio MCP server for controlling local Android (adb) and loopback iPhone (WDA) devices.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lusor-ai/blood-phone.git"
+  },
+  "homepage": "https://github.com/lusor-ai/blood-phone",
+  "keywords": [
+    "blood",
+    "blood-phone",
+    "phone",
+    "phone-cli",
+    "android",
+    "adb",
+    "ios",
+    "iphone",
+    "wda",
+    "mcp",
+    "cli",
+    "mobile-automation",
+    "ai-agents"
+  ],
+  "bin": {
+    "blood-phone": "./bin/blood-phone.js"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "server.json"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}
