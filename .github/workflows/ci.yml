@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Validate packaging and source invariants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Shell and Node wrapper syntax checks
+        run: |
+          bash -n install.sh
+          bash -n bench/run.sh
+          node --check bin/blood-phone.js
+
+      - name: Manifest and version parity
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const srv = JSON.parse(fs.readFileSync("server.json", "utf8"));
+            const blood = fs.readFileSync("package.blood", "utf8");
+            if (!pkg.version || pkg.version !== srv.version) {
+              throw new Error(`version mismatch: package.json=${pkg.version} server.json=${srv.version}`);
+            }
+            if (!blood.includes(`version: "${pkg.version}"`)) {
+              throw new Error(`package.blood missing version ${pkg.version}`);
+            }
+            if (srv.packages?.[0]?.version !== pkg.version) {
+              throw new Error(`server.json package version mismatch`);
+            }
+            console.log(`version parity ok: ${pkg.version}`);
+          '
+
+      - name: Blood safety invariants
+        run: |
+          if grep -rnE '\bstd\.Unsafe\b|^[[:space:]]*(pub[[:space:]]+)?extern[[:space:]]|@[[:space:]]*unsafe\b' src/; then
+            echo "error: forbidden unsafe or FFI construct found in src/" >&2
+            exit 1
+          fi
+          test -s package.blood
+          test -s src/main.blood
+          test -s src/mcp.blood
+          test -s src/interact.blood
+          test -s src/session.blood
+          echo "source invariants ok"

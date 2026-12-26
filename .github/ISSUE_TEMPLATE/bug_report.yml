@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a bug in blood-phone, Android adb or iPhone WDA drivers, or MCP
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: blood-phone version
+      placeholder: "e.g. blood-phone 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Host OS and device environment
+      placeholder: "e.g. Linux x86_64 or macOS arm64, Pixel 9 Android 15 (adb USB/Wi-Fi/Emulator) or iPhone WDA loopback"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps and command output
+      description: Paste sanitized commands and output (remove any tokens or personal data).
+    validations:
+      required: true

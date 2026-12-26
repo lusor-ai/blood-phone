@@ -1,5 +1,11 @@
 # blood-phone
 
+[![CI](https://github.com/lusor-ai/blood-phone/actions/workflows/ci.yml/badge.svg)](https://github.com/lusor-ai/blood-phone/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/blood-phone)](https://www.npmjs.com/package/blood-phone)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+![blood-phone controlling local Android and loopback iPhone from the terminal and MCP](.github/assets/blood-phone-demo.png)
+
 A single 1.45 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP.
 
 `blood-phone` has zero third-party dependencies, zero `std.Unsafe`, zero C FFI, and zero Blood TLS or cryptography. It compiles with Blood `0.0.22` into one native executable with a 1.17 ms median cold start, generational `{ ref, seq }` snapshot refs, Markdown screen output, and a built-in stdio JSON-RPC 2.0 MCP server.
