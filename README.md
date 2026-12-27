@@ -6,7 +6,7 @@
 
 ![blood-phone: control iPhone and Android phones from your terminal](.github/assets/blood-phone-hero.jpg)
 
-The first phone control interface built in Blood. A single 1.45 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP.
+The first phone control built in Blood. A single 1.45 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP.
 
 `blood-phone` has zero third-party dependencies, zero `std.Unsafe`, zero C FFI, and zero Blood TLS or cryptography. It compiles with Blood `0.0.22` into one native executable with a 1.17 ms median cold start, generational `{ ref, seq }` snapshot refs, Markdown screen output, and a built-in stdio JSON-RPC 2.0 MCP server.
 
