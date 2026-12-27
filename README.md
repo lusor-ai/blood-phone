@@ -4,16 +4,26 @@
 [![npm version](https://img.shields.io/npm/v/blood-phone)](https://www.npmjs.com/package/blood-phone)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-![blood-phone controlling local Android and loopback iPhone from the terminal and MCP](.github/assets/blood-phone-demo.png)
+![blood-phone: control iPhone and Android phones from your terminal](.github/assets/blood-phone-hero.jpg)
 
-A single 1.45 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP.
+The first phone control interface built in Blood. A single 1.45 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP.
 
 `blood-phone` has zero third-party dependencies, zero `std.Unsafe`, zero C FFI, and zero Blood TLS or cryptography. It compiles with Blood `0.0.22` into one native executable with a 1.17 ms median cold start, generational `{ ref, seq }` snapshot refs, Markdown screen output, and a built-in stdio JSON-RPC 2.0 MCP server.
 
-- **Binary size:** 1.45 MiB stripped (`1,518,992` bytes, Linux x86_64)
-- **Cold startup:** 1.17 ms median (`--version`, 25 runs)
-- **Dependencies:** 0 external crates or packages, 0 `std.Unsafe`, 0 C FFI
-- **Protocols:** fixed-argv local Android `adb`, loopback HTTP iPhone WebDriverAgent (`--wda-url`), and stdio JSON-RPC 2.0 MCP (11 tools)
+- **Binary size.** 1.45 MiB stripped (`1,518,992` bytes, Linux x86_64)
+- **Cold startup.** 1.17 ms median (`--version`, 25 runs)
+- **Dependencies.** 0 external crates or packages, 0 `std.Unsafe`, 0 C FFI
+- **Protocols.** Fixed-argv local Android `adb`, loopback HTTP iPhone WebDriverAgent (`--wda-url`), and stdio JSON-RPC 2.0 MCP (11 tools)
+
+### Compared with Appium 4.1.0
+
+| Metric | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.1.0 | Difference |
+| --- | ---: | ---: | ---: |
+| Install footprint | 142 MiB (15,419 files) | 1.45 MiB (1 binary) | 98x smaller |
+| Cold `--version` startup (median of 25) | 621 ms | 1.17 ms | Over 500x faster |
+| External packages | 205 packages | 0 packages | Zero dependencies |
+
+Measured on Linux x86_64 (AMD EPYC 7F72, Node 22.23.4) with `npm i --omit=dev --ignore-scripts appium appium-xcuitest-driver appium-uiautomator2-driver`. Appium is a full WebDriver server supporting many drivers, and both tools require `adb` for Android and WebDriverAgent for iPhone. Startup numbers measure cold `--version` process startup, not tap latency.
 
 > Blood `0.0.22` is a pre-alpha language and compiler. For production zero-Xcode native iOS 27+ control, browser CDP, or optional cloud phones, use the Rust [phone-cli](https://github.com/lusor-ai/phone-cli) binary or [lusor.ai](https://lusor.ai).
 
@@ -54,6 +64,8 @@ blood build --release -o ./blood-phone
 ```
 
 ## CLI commands
+
+![blood-phone terminal output for Android and iPhone control](.github/assets/blood-phone-demo.png)
 
 Every command prints compact text by default, or Markdown on `read`. Pass `--format compact`, `--format markdown` (alias `md`), or `--format json` (or `--json`) anywhere in the argument list.
 
