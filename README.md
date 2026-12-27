@@ -71,6 +71,12 @@ npx -y blood-phone doctor
 npx -y blood-phone read -i
 ```
 
+Or install the standalone Pi package ([`pi-blood-phone`](https://www.npmjs.com/package/pi-blood-phone)) for 11 `blood_phone_*` tools and `/blood-phone` inside Pi:
+
+```sh
+pi install npm:pi-blood-phone
+```
+
 Verify your environment and read your phone screen:
 
 ```bash
