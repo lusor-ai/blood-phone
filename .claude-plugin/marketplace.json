@@ -1,0 +1,16 @@
+{
+  "name": "blood-phone",
+  "description": "The first phone control built in Blood: a 1.45 MiB single-binary CLI and MCP server for Android and iPhone.",
+  "owner": {
+    "name": "Lusor",
+    "url": "https://lusor.ai"
+  },
+  "plugins": [
+    {
+      "name": "blood-phone",
+      "source": "./packaging/claude-plugin",
+      "description": "Control real Android and iPhone devices from Claude Code via blood-phone MCP, started with npx.",
+      "version": "0.1.0"
+    }
+  ]
+}

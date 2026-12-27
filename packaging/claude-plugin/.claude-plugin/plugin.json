@@ -1,0 +1,20 @@
+{
+  "name": "blood-phone",
+  "version": "0.1.0",
+  "description": "The first phone control built in Blood as an MCP server, started with npx.",
+  "author": {
+    "name": "Lusor",
+    "url": "https://lusor.ai"
+  },
+  "homepage": "https://github.com/lusor-ai/blood-phone",
+  "repository": "https://github.com/lusor-ai/blood-phone",
+  "license": "MIT",
+  "keywords": [
+    "blood",
+    "phone",
+    "ios",
+    "android",
+    "mcp",
+    "automation"
+  ]
+}

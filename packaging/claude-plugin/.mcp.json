@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "blood-phone": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "blood-phone",
+        "mcp"
+      ]
+    }
+  }
+}
