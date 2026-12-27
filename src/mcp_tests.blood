@@ -104,7 +104,7 @@ test "mcp initialize ping notification skip and tools list" {
         assert get_obj(res, "protocolVersion").as_str() == .Some("2025-03-26")
         let info = get_obj(res, "serverInfo")
         assert get_obj(info, "name").as_str() == .Some("blood-phone")
-        assert get_obj(info, "version").as_str() == .Some("0.1.0")
+        assert get_obj(info, "version").as_str() == .Some(VERSION)
         let caps = get_obj(res, "capabilities")
         assert get_obj(caps, "tools").is_object()
 

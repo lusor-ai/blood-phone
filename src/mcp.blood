@@ -137,7 +137,7 @@ priv fn write_num_prop(mut w: std.json.Writer, name: str, description: str) {
 }
 
 priv fn write_device_target_props(mut w: std.json.Writer) {
-    write_str_prop(mut w, "device", "Optional Android serial or loopback WDA URL.")
+    write_str_prop(mut w, "device", "Optional Android serial, iOS 27+ UDID or device name, or loopback WDA URL.")
     write_str_prop(mut w, "wdaUrl", "Optional loopback iPhone WebDriverAgent http:// URL.")
     write_str_prop(mut w, "session", "Optional session name for cross-turn snapshot refs.")
 }
@@ -163,7 +163,7 @@ pub fn encode_mcp_tools_list_result() -> str {
 
     w.begin_object()
     w.field_str("name", "phone_devices")
-    w.field_str("description", "List connected local Android (adb) and loopback iPhone (WDA) devices.")
+    w.field_str("description", "List connected local Android (adb), zero-Xcode iOS 27+ (native helper), and loopback iPhone (WDA) devices.")
     w.key("inputSchema")
     w.begin_object()
     w.field_str("type", "object")
@@ -176,7 +176,7 @@ pub fn encode_mcp_tools_list_result() -> str {
 
     w.begin_object()
     w.field_str("name", "phone_doctor")
-    w.field_str("description", "Check Blood runtime, local Android adb, and loopback iPhone WDA readiness.")
+    w.field_str("description", "Check Blood runtime, local Android adb, zero-Xcode iOS 27+ helper, and loopback iPhone WDA readiness.")
     w.key("inputSchema")
     w.begin_object()
     w.field_str("type", "object")

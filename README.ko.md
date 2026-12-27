@@ -33,36 +33,36 @@
 
 ![blood-phone: 터미널에서 iPhone과 Android 폰 제어](.github/assets/blood-phone-hero.jpg)
 
-Blood로 만든 최초의 폰 제어 도구입니다. 터미널이나 MCP에서 Android와 iPhone 기기를 제어하는 1.45 MiB 단일 순수 Blood 바이너리입니다.
+Blood로 만든 최초의 폰 제어 도구입니다. 터미널이나 MCP에서 Android와 iPhone을 제어하는 1.53 MiB 단일 순수 Blood 바이너리이며, iOS 27+ iPhone은 Xcode 없이 제어합니다.
 
-`blood-phone`은 외부 의존성 0개, `std.Unsafe` 0건, C FFI 0건, Blood TLS 또는 암호화 코드 0건으로 구성됩니다. Blood `0.0.22`로 단일 네이티브 실행 파일로 컴파일되며, 중앙값 1.17 ms의 콜드 스타트, 세대별 `{ ref, seq }` 스냅샷 참조, Markdown 화면 출력, 내장 stdio JSON-RPC 2.0 MCP 서버를 제공합니다.
+`blood-phone`은 외부 Blood 패키지 0개, `std.Unsafe` 0건, C FFI 0건, Blood TLS 또는 암호화 코드 0건으로 구성됩니다. Blood `0.0.22`로 단일 네이티브 실행 파일로 컴파일되며, 중앙값 1.17 ms의 콜드 스타트, 세대별 `{ ref, seq }` 스냅샷 참조, Markdown 화면 출력, 내장 stdio JSON-RPC 2.0 MCP 서버를 제공합니다.
 
-- **바이너리 크기.** 1.45 MiB stripped (`1,518,992` 바이트, Linux x86_64)
+- **바이너리 크기.** 1.53 MiB stripped (`1,605,008` 바이트, Linux x86_64)
 - **콜드 스타트.** 중앙값 1.17 ms (`--version`, 25회 실행)
-- **의존성.** 외부 크레이트 및 패키지 0개, `std.Unsafe` 0건, C FFI 0건
-- **프로토콜.** 고정 인자 로컬 Android `adb`, 루프백 HTTP iPhone WebDriverAgent (`--wda-url`), stdio JSON-RPC 2.0 MCP (11개 도구)
+- **의존성.** 외부 Blood 패키지 0개, `std.Unsafe` 0건, C FFI 0건, Blood TLS 0건
+- **프로토콜.** 고정 인자 로컬 Android `adb`, Xcode 없는 iOS 27+ 컴패니언 `phone` 헬퍼 (USB, Wi-Fi, Tailscale), 루프백 HTTP iPhone WebDriverAgent (`--wda-url`), stdio JSON-RPC 2.0 MCP (11개 도구)
 
 ### Appium 4.1.0과 비교
 
-| 항목 | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.1.0 | 차이 |
+| 항목 | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.2.0 | 차이 |
 | --- | ---: | ---: | ---: |
-| 설치 용량 | 142 MiB (15,419개 파일) | 1.45 MiB (단일 바이너리) | 98배 작음 |
+| 설치 용량 | 142 MiB (15,419개 파일) | 1.53 MiB (단일 바이너리) | 93배 작음 |
 | 콜드 `--version` 실행 시간 (25회 중앙값) | 621 ms | 1.17 ms | 500배 이상 빠름 |
 | 외부 패키지 | 205개 패키지 | 0개 패키지 | 의존성 없음 |
 
-Linux x86_64 (AMD EPYC 7F72, Node 22.23.4)에서 `npm i --omit=dev --ignore-scripts appium appium-xcuitest-driver appium-uiautomator2-driver` 기준으로 측정했습니다. Appium은 여러 드라이버를 지원하는 전체 WebDriver 서버이며, 두 도구 모두 Android에는 `adb`, iPhone에는 WebDriverAgent가 필요합니다. 시작 시간은 탭 지연이 아니라 콜드 `--version` 프로세스 실행 시간입니다.
+Linux x86_64 (AMD EPYC 7F72, Node 22.23.4)에서 `npm i --omit=dev --ignore-scripts appium appium-xcuitest-driver appium-uiautomator2-driver` 기준으로 측정했습니다. Appium은 여러 드라이버를 지원하는 전체 WebDriver 서버이며, `blood-phone`은 Android에 `adb`, Xcode 없는 iOS 27+에 컴패니언 `phone` 헬퍼, iOS 27 미만 또는 시뮬레이터에 루프백 WebDriverAgent를 사용합니다. 시작 시간은 탭 지연이 아니라 콜드 `--version` 프로세스 실행 시간입니다.
 
-> Blood `0.0.22`는 프리알파 언어 및 컴파일러입니다. Xcode 없는 네이티브 iOS 27+ 제어, 브라우저 CDP, 또는 선택형 클라우드 폰이 필요하면 Rust 기반 [phone-cli](https://github.com/lusor-ai/phone-cli) 또는 [lusor.ai](https://lusor.ai)를 사용하세요.
+> Blood `0.0.22`는 프리알파 언어 및 컴파일러입니다. 브라우저 CDP, 로컬 Live View, 녹화, 앱 맵, 또는 선택형 클라우드 폰이 필요하면 Rust 기반 [phone-cli](https://github.com/lusor-ai/phone-cli) 또는 [lusor.ai](https://lusor.ai)를 사용하세요.
 
 ## 빠른 시작
 
-`curl`로 사전 빌드 바이너리를 설치합니다:
+`curl`로 사전 빌드 바이너리를 설치합니다 (`PATH`에 `phone`이 없으면 SHA-256 검증을 거친 컴패니언 iOS 27+ 헬퍼도 `~/.blood-phone/bin/phone`에 자동 설치됩니다. 건너뛰려면 `BLOOD_PHONE_NO_IOS_HELPER=1`을 설정하세요):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lusor-ai/blood-phone/main/install.sh | sh
 ```
 
-또는 `npx`로 바로 실행합니다 (첫 실행 시 플랫폼 바이너리를 내려받고 SHA-256을 검증합니다):
+또는 `npx`로 바로 실행합니다 (첫 기기 실행 시 플랫폼 바이너리와 컴패니언 iOS 27+ 헬퍼를 내려받고 SHA-256을 검증합니다):
 
 ```sh
 npx -y blood-phone devices
@@ -155,7 +155,7 @@ blood-phone format --file bench/fixtures/medium_feed.xml --format markdown --seq
 
 | 플래그 | 설명 |
 | --- | --- |
-| `-d`, `--device <id>` | 여러 기기가 연결된 경우 Android 시리얼 또는 루프백 WDA URL을 지정합니다. |
+| `-d`, `--device <id-or-name>` | 여러 기기가 연결된 경우 Android 시리얼, iOS 27+ UDID 또는 기기 이름, 또는 루프백 WDA URL을 지정합니다. |
 | `--wda-url <url>` | iPhone WebDriverAgent 루프백 `http://` URL (`127.0.0.1`, `localhost`, `[::1]`)을 지정합니다. |
 | `--session`, `--id <name>` | 턴 간 스냅샷 유지를 위한 세션 이름입니다 (기기별 자동 기본값 사용). |
 | `--format <fmt>` | 출력 형식: `compact`, `markdown` (별칭 `md`), `json`. |
@@ -167,8 +167,8 @@ blood-phone format --file bench/fixtures/medium_feed.xml --format markdown --seq
 
 | 명령어 | 요약 |
 | --- | --- |
-| `devices` | 로컬 Android (`adb`) 및 루프백 iPhone (WDA) 기기 목록을 표시합니다. |
-| `doctor` | Blood 런타임, Android `adb`, 루프백 iPhone WDA 준비 상태를 확인합니다. |
+| `devices` | 로컬 Android (`adb`), Xcode 없는 iOS 27+ (네이티브 헬퍼), 루프백 iPhone (WDA) 기기 목록을 표시합니다. |
+| `doctor` | Blood 런타임, Android `adb`, Xcode 없는 iOS 27+ 헬퍼, 루프백 iPhone WDA 준비 상태를 확인합니다. |
 | `snapshot` (`tree`) | 단조 증가 `seq`와 `e0..eN` 참조로 UI 트리를 읽습니다. `-i`는 상호작용 요소만 표시합니다. |
 | `read` | UI 트리를 `seq` 및 `e0..eN` 참조가 포함된 Markdown으로 읽습니다. |
 | `tap` | 스냅샷 참조(`e0 --seq 1`), 좌표(`x y`), 또는 0-기반 실시간 선택자(`--text`, `--desc`, `--res`, `--index`)로 탭합니다. |
@@ -230,7 +230,8 @@ codex mcp add blood-phone -- npx -y blood-phone mcp
 ## 아키텍처와 안전 경계
 
 - **Android (`src/adb.blood`).** `std.sys.Process`를 통한 고정 인자 `adb` 호출을 사용합니다. Wi-Fi (`adb connect` 및 무선 디버깅), USB `adb`, Android 에뮬레이터를 모두 지원합니다.
-- **iPhone (`src/wda.blood`).** `std.sys.Net` 및 `std.sys.Poll`로 루프백 TCP (`http://127.0.0.1:8100`, `http://localhost:8100`, `http://[::1]:8100`) 위 평문 HTTP/1.1을 사용합니다. 격리 터널 (`--wda-url`), USB `iproxy`, iOS 시뮬레이터에서 동작하며 비루프백 호스트나 자격 증명이 포함된 URL을 거부합니다.
+- **iPhone iOS 27+ Xcode 없음 (`src/ios_native.blood`).** [phone-cli](https://github.com/lusor-ai/phone-cli)의 컴패니언 `phone` 바이너리를 30초 타임아웃의 고정 인자 `std.sys.Process` 호출(셸 보간 없음)로 실행합니다. USB, Wi-Fi, Tailscale에서 Xcode와 WebDriverAgent 없이 동작하며 `blood-phone` 자체의 `~/.blood-phone/sessions/` 참조 저장소, `stale_ref` 복구, Markdown 출력, 11개 도구 stdio MCP 서버를 그대로 유지합니다.
+- **iPhone iOS 27 미만 및 시뮬레이터 (`src/wda.blood`).** `std.sys.Net` 및 `std.sys.Poll`로 루프백 TCP (`http://127.0.0.1:8100`, `http://localhost:8100`, `http://[::1]:8100`) 위 평문 HTTP/1.1을 사용합니다. 격리 터널 (`--wda-url`), USB `iproxy`, iOS 시뮬레이터에서 동작하며 비루프백 호스트나 자격 증명이 포함된 URL을 거부합니다.
 - **타입 이펙트 (`src/interact.blood`, `src/mcp.blood`).** 기기 I/O를 Blood `service DeviceTransport` 이펙트로, MCP 디스패치를 `service McpExecutor`로 모델링해 호스트 I/O 없이 모든 테스트를 결정적으로 실행합니다.
 - **격리된 세션 상태 (`src/session.blood`).** `~/.blood-phone/sessions/` (`0700` 디렉터리, `0600` 파일, 논블로킹 배타 잠금, `lstat` 심볼릭 링크 거부, 기기 불일치 시 fail-closed)에 턴 간 스냅샷을 원자적으로 저장합니다.
 - **Blood 안전 불변성.** `std.Unsafe` 0건, C FFI 0건, 외부 패키지 0개, Blood TLS/암호화 코드 0건.
@@ -252,11 +253,11 @@ Linux x86_64 (AMD EPYC 7F72, Blood `0.0.22`, `rustc 1.94.1`, `bun 1.4.4`, `node 
 
 - **Blood `0.0.22`는 프리알파 단계입니다.** 컴파일러와 표준 라이브러리가 아직 초기 단계이므로 프로덕션 런타임보다는 초경량 로컬 CLI 및 레퍼런스 구현으로 사용해 주세요.
 - **사전 빌드 바이너리는 macOS Apple Silicon (`arm64`)과 Linux (`x86_64`)용으로 제공됩니다.** 그 외 아키텍처는 Blood `0.0.22` 툴체인으로 소스에서 빌드해야 합니다.
-- **Blood 바이너리에는 TLS나 클라우드 모드가 없습니다.** Android는 로컬 `adb` (Wi-Fi, USB, 에뮬레이터), iPhone은 로컬 루프백 WebDriverAgent URL (`--wda-url`)로 동작합니다. Xcode 없는 네이티브 iOS 27+, 브라우저 CDP, `--cloud` 클라우드 폰이 필요하면 [phone-cli](https://github.com/lusor-ai/phone-cli)를 사용하세요.
+- **Blood 바이너리에는 TLS나 클라우드 모드가 없습니다.** Android는 로컬 `adb` (Wi-Fi, USB, 에뮬레이터), iOS 27+ iPhone은 컴패니언 `phone` 헬퍼 (USB, Wi-Fi, Tailscale), iOS 27 미만이나 시뮬레이터는 루프백 WebDriverAgent URL (`--wda-url`)로 동작합니다. 브라우저 CDP, Live View, 녹화, 앱 맵, `--cloud` 클라우드 폰이 필요하면 [phone-cli](https://github.com/lusor-ai/phone-cli)를 사용하세요.
 
-## Xcode 없는 네이티브 iOS 27+ 또는 클라우드 폰이 필요하신가요?
+## 브라우저 CDP, Live View, 또는 클라우드 폰이 필요하신가요?
 
-- **Xcode 없는 네이티브 iOS 27+ 및 브라우저 CDP.** [phone-cli](https://github.com/lusor-ai/phone-cli) (`npx phone-cli`)를 사용하세요. Rust 단일 바이너리에 USB, Wi-Fi, Tailscale 기반 네이티브 iOS 27+ 접근성 트리 및 HID 입력, Safari/Chrome CDP, 내장 에이전트 스킬이 포함되어 있습니다.
+- **브라우저 CDP, Live View, 녹화, 앱 맵.** [phone-cli](https://github.com/lusor-ai/phone-cli) (`npx phone-cli`)를 사용하세요. Rust 단일 바이너리에 Safari/Chrome CDP, 로컬 브라우저 Live View, 녹화 및 감시 파이프라인, 앱 맵, `phone wda` 설정이 포함되어 있습니다.
 - **무인 실행 및 병렬 클라우드 폰.** Live View, 리플레이, 프록시, `phone-cli --cloud`를 지원하는 관리형 Cloud iPhone 및 Cloud Android는 [Lusor](https://lusor.ai)에서 사용할 수 있습니다.
 
 ## 라이선스

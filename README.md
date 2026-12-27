@@ -34,36 +34,36 @@
 
 ![blood-phone: control iPhone and Android phones from your terminal](.github/assets/blood-phone-hero.jpg)
 
-The first phone control built in Blood. A single 1.45 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP.
+The first phone control built in Blood. A single 1.53 MiB pure-Blood binary for controlling Android and iPhone devices from the terminal or MCP, with zero Xcode on iOS 27+.
 
-`blood-phone` has zero third-party dependencies, zero `std.Unsafe`, zero C FFI, and zero Blood TLS or cryptography. It compiles with Blood `0.0.22` into one native executable with a 1.17 ms median cold start, generational `{ ref, seq }` snapshot refs, Markdown screen output, and a built-in stdio JSON-RPC 2.0 MCP server.
+`blood-phone` has zero third-party Blood packages, zero `std.Unsafe`, zero C FFI, and zero Blood TLS or cryptography. It compiles with Blood `0.0.22` into one native executable with a 1.17 ms median cold start, generational `{ ref, seq }` snapshot refs, Markdown screen output, and a built-in stdio JSON-RPC 2.0 MCP server.
 
-- **Binary size.** 1.45 MiB stripped (`1,518,992` bytes, Linux x86_64)
+- **Binary size.** 1.53 MiB stripped (`1,605,008` bytes, Linux x86_64)
 - **Cold startup.** 1.17 ms median (`--version`, 25 runs)
-- **Dependencies.** 0 external crates or packages, 0 `std.Unsafe`, 0 C FFI
-- **Protocols.** Fixed-argv local Android `adb`, loopback HTTP iPhone WebDriverAgent (`--wda-url`), and stdio JSON-RPC 2.0 MCP (11 tools)
+- **Dependencies.** 0 external Blood packages, 0 `std.Unsafe`, 0 C FFI, 0 Blood TLS
+- **Protocols.** Fixed-argv local Android `adb`, zero-Xcode iOS 27+ companion `phone` helper (USB, Wi-Fi, Tailscale), loopback HTTP iPhone WebDriverAgent (`--wda-url`), and stdio JSON-RPC 2.0 MCP (11 tools)
 
 ### Compared with Appium 4.1.0
 
-| Metric | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.1.0 | Difference |
+| Metric | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.2.0 | Difference |
 | --- | ---: | ---: | ---: |
-| Install footprint | 142 MiB (15,419 files) | 1.45 MiB (1 binary) | 98x smaller |
+| Install footprint | 142 MiB (15,419 files) | 1.53 MiB (1 binary) | 93x smaller |
 | Cold `--version` startup (median of 25) | 621 ms | 1.17 ms | Over 500x faster |
 | External packages | 205 packages | 0 packages | Zero dependencies |
 
-Measured on Linux x86_64 (AMD EPYC 7F72, Node 22.23.4) with `npm i --omit=dev --ignore-scripts appium appium-xcuitest-driver appium-uiautomator2-driver`. Appium is a full WebDriver server supporting many drivers, and both tools require `adb` for Android and WebDriverAgent for iPhone. Startup numbers measure cold `--version` process startup, not tap latency.
+Measured on Linux x86_64 (AMD EPYC 7F72, Node 22.23.4) with `npm i --omit=dev --ignore-scripts appium appium-xcuitest-driver appium-uiautomator2-driver`. Appium is a full WebDriver server supporting many drivers; `blood-phone` uses `adb` for Android, the companion `phone` helper for zero-Xcode iOS 27+, and loopback WebDriverAgent for pre-iOS 27 or Simulators. Startup numbers measure cold `--version` process startup, not tap latency.
 
-> Blood `0.0.22` is a pre-alpha language and compiler. For production zero-Xcode native iOS 27+ control, browser CDP, or optional cloud phones, use the Rust [phone-cli](https://github.com/lusor-ai/phone-cli) binary or [lusor.ai](https://lusor.ai).
+> Blood `0.0.22` is a pre-alpha language and compiler. For browser CDP, local Live View, recording, app maps, or optional cloud phones, use the Rust [phone-cli](https://github.com/lusor-ai/phone-cli) binary or [lusor.ai](https://lusor.ai).
 
 ## Quick start
 
-Install the prebuilt binary with `curl`:
+Install the prebuilt binary with `curl` (also fetches the SHA-256-verified companion `phone` helper into `~/.blood-phone/bin/phone` when `phone` is not already on `PATH`; set `BLOOD_PHONE_NO_IOS_HELPER=1` to skip):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lusor-ai/blood-phone/main/install.sh | sh
 ```
 
-Or run through `npx` (downloads and verifies the platform binary by SHA-256 on first run):
+Or run through `npx` (downloads and verifies the platform binary and companion iOS 27+ helper by SHA-256 on first device run):
 
 ```sh
 npx -y blood-phone devices
@@ -162,7 +162,7 @@ Interactive controls use bold ref labels (`**[e1]**`). Non-interactive nodes use
 
 | Flag | Description |
 | --- | --- |
-| `-d`, `--device <id>` | Target an Android serial or loopback WDA URL when multiple devices are connected. |
+| `-d`, `--device <id-or-name>` | Target an Android serial, iOS 27+ UDID or device name, or loopback WDA URL when multiple devices are connected. |
 | `--wda-url <url>` | Target an iPhone WebDriverAgent loopback `http://` URL (`127.0.0.1`, `localhost`, or `[::1]`). |
 | `--session`, `--id <name>` | Session identifier for cross-turn snapshot persistence (auto-defaults per device). |
 | `--format <fmt>` | Output format: `compact`, `markdown` (alias `md`), or `json`. |
@@ -174,8 +174,8 @@ Interactive controls use bold ref labels (`**[e1]**`). Non-interactive nodes use
 
 | Command | Summary |
 | --- | --- |
-| `devices` | List local Android (`adb`) and loopback iPhone (WDA) devices. |
-| `doctor` | Check the Blood runtime, Android `adb`, and loopback iPhone WDA readiness. |
+| `devices` | List local Android (`adb`), zero-Xcode iOS 27+ (native helper), and loopback iPhone (WDA) devices. |
+| `doctor` | Check the Blood runtime, Android `adb`, zero-Xcode iOS 27+ helper, and loopback iPhone WDA readiness. |
 | `snapshot` (`tree`) | Read the UI tree with monotonic `seq` and `e0..eN` refs. Pass `-i` for interactive elements only. |
 | `read` | Read the UI tree as Markdown with `seq` and `e0..eN` refs. Pass `-i` for interactive elements only. |
 | `tap` | Tap by snapshot ref (`e0 --seq 1`), coordinates (`x y`), or 0-based live selector (`--text`, `--desc`, `--res`, `--index`). |
@@ -237,7 +237,8 @@ On `stale_ref`, `tools/call` returns `isError: true` with both the readable fres
 ## Architecture and safety boundaries
 
 - **Android (`src/adb.blood`).** Uses fixed-argv `adb` invocations through `std.sys.Process`. Works with Android phones over Wi-Fi (`adb connect` and Wireless Debugging), USB `adb`, and Android Emulators. Validates RFC 3986 schemes and POSIX single-quotes URL arguments passed to `adb shell am start`.
-- **iPhone (`src/wda.blood`).** Speaks plain HTTP/1.1 over loopback TCP (`http://127.0.0.1:8100`, `http://localhost:8100`, or `http://[::1]:8100`) using `std.sys.Net` and `std.sys.Poll`. Works with WebDriverAgent over an isolated local tunnel (`--wda-url`), USB `iproxy`, or iOS Simulators. Rejects `https://`, embedded credentials, query strings, and non-loopback hosts.
+- **iPhone iOS 27+ zero-Xcode (`src/ios_native.blood`).** Uses fixed-argv `std.sys.Process` invocations with a 30 s timeout and zero shell interpolation against the companion `phone` binary from [phone-cli](https://github.com/lusor-ai/phone-cli). Discovery checks `BLOOD_PHONE_IOS_HELPER` (fails loudly if set to a missing or non-executable path), `BLOOD_PHONE_HELPER_DIR/phone`, `~/.blood-phone/bin/phone`, `phone` on `PATH`, and `phone-cli` on `PATH`. Works over USB, Wi-Fi, and Tailscale with zero Xcode and zero WebDriverAgent, while keeping `blood-phone`'s own `~/.blood-phone/sessions/` ref store, `stale_ref` handling, Markdown output, and 11-tool stdio MCP server. Set `BLOOD_PHONE_NO_IOS_HELPER=1` to opt out of helper auto-download in `install.sh` and `npx blood-phone`.
+- **iPhone pre-iOS 27 and Simulators (`src/wda.blood`).** Speaks plain HTTP/1.1 over loopback TCP (`http://127.0.0.1:8100`, `http://localhost:8100`, or `http://[::1]:8100`) using `std.sys.Net` and `std.sys.Poll`. Works with WebDriverAgent over an isolated local tunnel (`--wda-url`), USB `iproxy`, or iOS Simulators. Rejects `https://`, embedded credentials, query strings, and non-loopback hosts.
 - **Typed effects (`src/interact.blood`, `src/mcp.blood`).** Models device I/O as a Blood `service DeviceTransport` effect and MCP dispatch as `service McpExecutor`, so all interaction, stale-ref continuity, and JSON-RPC dispatch tests run against typed fake layers with zero host I/O.
 - **Confined session state (`src/session.blood`).** Persists cross-turn snapshots atomically under `~/.blood-phone/sessions/` (or `BLOOD_PHONE_SESSION_DIR` / `PHONE_CLI_SESSION_DIR`) with `0700` directory mode checks, `0600` file permissions, non-blocking exclusive advisory locks, symlink rejection via `lstat`, and fail-closed device mismatch checks.
 - **Blood safety invariants.** Zero `std.Unsafe`, zero C FFI, zero third-party packages, and zero Blood TLS or cryptographic code.
@@ -259,13 +260,13 @@ Measured on Linux x86_64 (AMD EPYC 7F72, Blood `0.0.22`, `rustc 1.94.1`, `bun 1.
 
 - **Blood `0.0.22` is pre-alpha.** The compiler and standard library are young, so treat `blood-phone` as a fast local CLI and reference implementation rather than a hardened production runtime.
 - **Prebuilt binaries ship for macOS Apple Silicon (`arm64`) and Linux (`x86_64`).** Other architectures require building from source with the Blood `0.0.22` toolchain.
-- **No TLS or cloud mode inside the Blood binary.** Android runs through local `adb` (Wi-Fi, USB, or emulator) and iPhone runs through a local loopback WebDriverAgent URL (`--wda-url`). For zero-Xcode native iOS 27+, browser CDP, or `--cloud` phones, use [phone-cli](https://github.com/lusor-ai/phone-cli).
+- **No TLS or cloud mode inside the Blood binary.** Android runs through local `adb` (Wi-Fi, USB, or emulator), iOS 27+ iPhone runs with zero Xcode through the companion `phone` helper (USB, Wi-Fi, or Tailscale), and pre-iOS 27 or Simulators use loopback WebDriverAgent (`--wda-url`). For browser CDP, Live View, recording, app maps, or `--cloud` phones, use [phone-cli](https://github.com/lusor-ai/phone-cli).
 
-## Need zero-Xcode native iOS 27+ or managed Cloud Phones?
+## Need browser CDP, Live View, or managed Cloud Phones?
 
-`blood-phone` covers deterministic local Android (`adb`) and loopback iPhone (WebDriverAgent) control with zero TLS and zero external dependencies.
+`blood-phone` covers deterministic local Android (`adb`), zero-Xcode iOS 27+ (via companion `phone` helper), and loopback iPhone (WebDriverAgent) control with zero Blood TLS and zero third-party Blood packages.
 
-- **Zero-Xcode native iOS 27+ and browser CDP.** Use [phone-cli](https://github.com/lusor-ai/phone-cli) (`npx phone-cli`). Its Rust binary includes native iOS 27+ CoreDevice accessibility trees and HID input over USB, Wi-Fi, or Tailscale without Xcode or WebDriverAgent, plus Safari and Chrome CDP and built-in agent skills.
+- **Browser CDP, Live View, recording, and app maps.** Use [phone-cli](https://github.com/lusor-ai/phone-cli) (`npx phone-cli`). Its Rust binary adds Safari and Chrome CDP, local browser Live View, recording and watch pipelines, app maps, and `phone wda` Xcode setup.
 - **Unattended or parallel Cloud Phones.** Use [Lusor](https://lusor.ai) for managed Cloud iPhones and Cloud Androids with Live View, replays, proxies, and `--cloud` in `phone-cli`.
 
 ## License

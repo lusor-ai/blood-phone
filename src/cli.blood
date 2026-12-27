@@ -1,7 +1,7 @@
 namespace phone_cli_blood
 
 /// CLI version string printed by blood-phone --version.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 /// Standard CLI exit codes matching phone-cli.
 pub const EXIT_OK: u8 = 0
@@ -14,7 +14,7 @@ priv const DEFAULT_SWIPE_DURATION_MS: u32 = 300
 priv const DEFAULT_SCROLL_DURATION_MS: u32 = 350
 priv const MAX_SWIPE_MS: u32 = 60_000
 
-priv const ROOT_USAGE: str = "blood-phone 0.1.0: pure Blood phone control CLI and stdio MCP server\n\nUsage:\n  blood-phone [global options] <command> [args]\n\nCommands:\n  devices                      List local Android (adb) and loopback iPhone (WDA) devices\n  doctor                       Check Blood runtime, Android adb, and loopback iPhone WDA\n  snapshot (tree) [-i]         Read UI tree with generational seq + e0..eN refs\n  read [-i]                    Read current screen as Markdown with seq + e0..eN refs\n  tap <ref|x y|--text|...>     Tap by snapshot ref, coordinates, or selector\n  type <text> [options]        Type text into focused field or target element\n  swipe <dir|x1 y1 x2 y2>      Swipe by direction or coordinates\n  scroll <up|down|left|right>  Scroll the screen by direction and amount\n  press <key>                  Press a hardware or keyboard key\n  open <app-or-url>            Open an app alias, package/bundle ID, or URL\n  screenshot [path] [--base64] Capture the screen as PNG\n  mcp                          Start stdio JSON-RPC 2.0 MCP server (11 phone_* tools)\n  format --file <xml> [opts]   Parse and format an Android uiautomator XML dump\n\nGlobal Options (accepted anywhere):\n  -d, --device <id>            Target Android serial or loopback WDA URL\n  --wda-url <url>              iPhone WebDriverAgent loopback http:// URL\n  --session, --id <name>       Session name (auto-defaults per device)\n  --format <fmt>               Output format: compact, markdown (md), or json\n  --json                       Output structured JSON on every command\n  -V, --version                Print version\n  -h, --help                   Show help\n\nAndroid phones connect over Wi-Fi (adb connect or Wireless Debugging), USB adb, or Android Emulators.\niPhones connect through WebDriverAgent over a loopback http:// tunnel (--wda-url), USB iproxy, or iOS Simulators.\nZero third-party dependencies, zero Unsafe, and zero Blood TLS/crypto.\n"
+priv const ROOT_USAGE: str = "blood-phone 0.2.0: pure Blood phone control CLI and stdio MCP server\n\nUsage:\n  blood-phone [global options] <command> [args]\n\nCommands:\n  devices                      List local Android (adb), iOS 27+ (native helper), and iPhone (WDA) devices\n  doctor                       Check Blood runtime, Android adb, iOS 27+ helper, and loopback iPhone WDA\n  snapshot (tree) [-i]         Read UI tree with generational seq + e0..eN refs\n  read [-i]                    Read current screen as Markdown with seq + e0..eN refs\n  tap <ref|x y|--text|...>     Tap by snapshot ref, coordinates, or selector\n  type <text> [options]        Type text into focused field or target element\n  swipe <dir|x1 y1 x2 y2>      Swipe by direction or coordinates\n  scroll <up|down|left|right>  Scroll the screen by direction and amount\n  press <key>                  Press a hardware or keyboard key\n  open <app-or-url>            Open an app alias, package/bundle ID, or URL\n  screenshot [path] [--base64] Capture the screen as PNG\n  mcp                          Start stdio JSON-RPC 2.0 MCP server (11 phone_* tools)\n  format --file <xml> [opts]   Parse and format an Android uiautomator XML dump\n\nGlobal Options (accepted anywhere):\n  -d, --device <id-or-name>    Target Android serial, iOS 27+ UDID or name, or loopback WDA URL\n  --wda-url <url>              iPhone WebDriverAgent loopback http:// URL\n  --session, --id <name>       Session name (auto-defaults per device)\n  --format <fmt>               Output format: compact, markdown (md), or json\n  --json                       Output structured JSON on every command\n  -V, --version                Print version\n  -h, --help                   Show help\n\nAndroid phones connect over Wi-Fi (adb connect or Wireless Debugging), USB adb, or Android Emulators.\niPhones on iOS 27+ connect with zero Xcode over USB, Wi-Fi, or Tailscale via the companion phone helper.\nPre-iOS 27 iPhones and Simulators connect through WebDriverAgent over a loopback http:// tunnel (--wda-url) or USB iproxy.\nZero third-party dependencies, zero Unsafe, and zero Blood TLS/crypto.\n"
 
 /// Structured CLI error with exit code and optional fresh snapshot for stale_ref.
 pub struct CliError {
@@ -1049,8 +1049,34 @@ priv fn write_adb_device_json(mut w: std.json.Writer, dev: AdbDevice) {
         w.field_str("model", d)
     }
     w.field_str("driver", "adb")
+    w.field_bool("ready", dev.state.is_authorized())
     if !dev.state.is_authorized() {
         w.field_str("recoveryHint", adb_recovery_hint(dev.state))
+    }
+    w.end_object()
+}
+
+priv fn write_ios_native_device_json(mut w: std.json.Writer, dev: IosNativeDevice) {
+    w.begin_object()
+    w.field_str("id", dev.id)
+    w.field_str("platform", "ios")
+    w.field_str("state", dev.state)
+    if dev.transport is .Some(t) {
+        w.field_str("transport", t)
+    }
+    if dev.name is .Some(n) {
+        w.field_str("name", n)
+    }
+    if dev.model is .Some(m) {
+        w.field_str("model", m)
+    }
+    if dev.ios_version is .Some(v) {
+        w.field_str("iosVersion", v)
+    }
+    w.field_str("driver", "native")
+    w.field_bool("ready", dev.ready)
+    if dev.recovery_hint is .Some(h) {
+        w.field_str("recoveryHint", h)
     }
     w.end_object()
 }
@@ -1065,6 +1091,7 @@ priv fn write_wda_device_json(mut w: std.json.Writer, url: ParsedWdaUrl, st: Wda
         w.field_str("model", m)
     }
     w.field_str("driver", "wda")
+    w.field_bool("ready", true)
     w.field_str("wdaUrl", url.normalized)
     if st.udid is .Some(u) {
         w.field_str("udid", u)
@@ -1075,7 +1102,27 @@ priv fn write_wda_device_json(mut w: std.json.Writer, url: ParsedWdaUrl, st: Wda
     w.end_object()
 }
 
-priv fn exec_devices(global: GlobalOptions) -> CommandResult needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { CliError } {
+priv fn discover_ios_native_devices_for_cli() -> (Option<str>, Vec<IosNativeDevice>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let disc = discover_ios_native_helper() catch {
+        TransportError { message } => fail runtime_err("ios_helper_error", message),
+    }
+    match disc {
+        HelperDiscovery.NotInstalled => (.None, []),
+        HelperDiscovery.Found { path, explicit } => {
+            let devs: Vec<IosNativeDevice> = ios_native_list_devices(path) catch {
+                TransportError { message } => {
+                    if explicit {
+                        fail runtime_err("ios_helper_error", message)
+                    }
+                    []
+                }
+            }
+            (.Some(path), devs)
+        }
+    }
+}
+
+priv fn exec_devices(global: GlobalOptions) -> CommandResult needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CliError } {
     if global.wda_url is .Some(raw_wda) {
         let parsed = parse_loopback_wda_url(raw_wda) catch {
             TransportError { message } => fail bad_req("bad_request", message),
@@ -1115,6 +1162,7 @@ priv fn exec_devices(global: GlobalOptions) -> CommandResult needs { std.sys.Pro
     }
 
     let adb_devs: Vec<AdbDevice> = adb_list_devices() catch { TransportError { .. } => [] }
+    let (_, ios_native_devs) = discover_ios_native_devices_for_cli()?
     let wda_opt = probe_wda_ready(wda_url)
 
     let w = std.json.Writer.new()
@@ -1125,6 +1173,9 @@ priv fn exec_devices(global: GlobalOptions) -> CommandResult needs { std.sys.Pro
     w.begin_array()
     for dev in adb_devs {
         write_adb_device_json(mut w, dev)
+    }
+    for ndev in ios_native_devs {
+        write_ios_native_device_json(mut w, ndev)
     }
     if wda_opt is .Some(st) {
         write_wda_device_json(mut w, wda_url, st)
@@ -1142,6 +1193,11 @@ priv fn exec_devices(global: GlobalOptions) -> CommandResult needs { std.sys.Pro
             "-"
         }
         lines.push("android  ${dev.serial}  ${dev.state.as_str()}  ${dev.connection.as_str()}  $model  (adb)")
+    }
+    for ndev in ios_native_devs {
+        let transport = ndev.transport ?? "-"
+        let label = ios_native_display_label(ndev)
+        lines.push("ios  ${ndev.id}  ${ndev.state}  $transport  $label  (native)")
     }
     if wda_opt is .Some(st) {
         let model = st.model ?? "-"
@@ -1198,6 +1254,41 @@ priv fn exec_doctor(global: GlobalOptions) -> CommandResult needs { std.sys.Proc
         "adb installed, no Android devices connected"
     }
 
+    let ios_native_ready = false
+    let ios_native_status = "warn"
+    let ios_native_detail = "Companion iOS 27+ helper not installed (~/.blood-phone/bin/phone, phone, or phone-cli on PATH)"
+    let ios_native_fix: Option<str> = .Some("Re-run install.sh, run npx blood-phone, or install phone-cli (https://github.com/lusor-ai/phone-cli) for zero-Xcode iOS 27+ control.")
+    let ios_native_path: Option<str> = .None
+    let ios_native_ver: Option<str> = .None
+
+    let helper_res: Result<HelperDiscovery, TransportError> = try discover_ios_native_helper()
+    match helper_res {
+        .Err(TransportError { message }) => {
+            ios_native_status = "fail"
+            ios_native_detail = message
+            ios_native_fix = .Some("Point BLOOD_PHONE_IOS_HELPER to an executable phone-cli binary or unset it.")
+        }
+        .Ok(HelperDiscovery.NotInstalled) => {}
+        .Ok(HelperDiscovery.Found { path, .. }) => {
+            ios_native_path = .Some(path.clone())
+            let doc_res: Result<IosNativeDoctor, TransportError> = try ios_native_doctor(path)
+            match doc_res {
+                .Ok(doc) => {
+                    ios_native_ready = doc.ok
+                    ios_native_status = doc.status
+                    ios_native_detail = doc.detail
+                    ios_native_fix = doc.fix
+                    ios_native_ver = doc.helper_version
+                }
+                .Err(TransportError { message }) => {
+                    ios_native_status = "warn"
+                    ios_native_detail = "Companion iOS 27+ helper check failed: $message"
+                    ios_native_fix = .Some("Verify that $path is a working phone-cli binary (`$path doctor ios`).")
+                }
+            }
+        }
+    }
+
     let iproxy_avail = std.sys.which("iproxy", std.sys.WhichMode.BinaryOnly).is_some()
     let wda_opt = probe_wda_ready(wda_url)
     let wda_ready = wda_opt.is_some()
@@ -1209,11 +1300,11 @@ priv fn exec_doctor(global: GlobalOptions) -> CommandResult needs { std.sys.Proc
         "No WebDriverAgent runner answered at ${wda_url.normalized} ($iproxy_note)"
     }
 
-    let local_ready = auth_count > 0 || wda_ready
+    let local_ready = auth_count > 0 || ios_native_ready || wda_ready
     let summary = if local_ready {
         "Ready for deterministic local phone control."
     } else {
-        "No local phone ready: connect Android over Wi-Fi, USB, or Android Emulator, or start a loopback iPhone WDA runner."
+        "No local phone ready: connect an iOS 27+ iPhone (USB, Wi-Fi, or Tailscale), connect Android (Wi-Fi, USB, or Android Emulator), or start a loopback iPhone WDA runner."
     }
 
     let w = std.json.Writer.new()
@@ -1250,6 +1341,23 @@ priv fn exec_doctor(global: GlobalOptions) -> CommandResult needs { std.sys.Proc
     w.end_object()
 
     w.begin_object()
+    w.field_str("id", "ios_native")
+    w.field_str("label", "iPhone (zero-Xcode iOS 27+)")
+    w.field_str("status", ios_native_status)
+    w.field_str("detail", ios_native_detail)
+    if ios_native_fix is .Some(f) {
+        w.field_str("fix", f)
+    }
+    if ios_native_path is .Some(hp) {
+        w.field_str("helperPath", hp)
+    }
+    if ios_native_ver is .Some(hv) {
+        w.field_str("helperVersion", hv)
+    }
+    w.field_bool("ready", ios_native_ready)
+    w.end_object()
+
+    w.begin_object()
     w.field_str("id", "ios_wda")
     w.field_str("label", "iPhone (WebDriverAgent loopback)")
     w.field_str("status", wda_status)
@@ -1262,15 +1370,23 @@ priv fn exec_doctor(global: GlobalOptions) -> CommandResult needs { std.sys.Proc
     w.end_array()
     w.end_object()
 
-    let out = std.text.Builder.with_capacity(512)
-    out.push_str("runtime  [ok]    blood-phone ")
+    let out = std.text.Builder.with_capacity(640)
+    out.push_str("runtime     [ok]    blood-phone ")
     out.push_str(VERSION)
     out.push_str(" (pure Blood, zero Unsafe, zero Blood TLS)\n")
-    out.push_str("android  [")
+    out.push_str("android     [")
     out.push_str(adb_status)
     out.push_str("]  ")
     out.push_str(adb_detail)
-    out.push_str("\nios_wda  [")
+    out.push_str("\nios_native  [")
+    out.push_str(ios_native_status)
+    out.push_str("]  ")
+    out.push_str(ios_native_detail)
+    if ios_native_fix is .Some(f) {
+        out.push_str("\n            fix: ")
+        out.push_str(f)
+    }
+    out.push_str("\nios_wda     [")
     out.push_str(wda_status)
     out.push_str("]  ")
     out.push_str(wda_detail)
@@ -1284,33 +1400,127 @@ priv fn exec_doctor(global: GlobalOptions) -> CommandResult needs { std.sys.Proc
     }
 }
 
-priv enum ResolvedDevice {
+/// Resolved local transport target across Android (adb), zero-Xcode iOS 27+ (helper), and iOS WDA.
+@derive(Eq)
+pub enum ResolvedDevice {
     Android { serial: str },
+    IosNative { udid: str, helper_bin: str },
     IosWda { url: ParsedWdaUrl },
 }
 
 priv fn ResolvedDevice.platform(d: ResolvedDevice) -> Platform {
     match d {
         ResolvedDevice.Android { .. } => Platform.Android,
-        ResolvedDevice.IosWda { .. } => Platform.Ios,
+        ResolvedDevice.IosNative { .. } | ResolvedDevice.IosWda { .. } => Platform.Ios,
     }
 }
 
 priv fn ResolvedDevice.device_id(d: ResolvedDevice) -> str {
     match d {
         ResolvedDevice.Android { serial } => serial.clone(),
+        ResolvedDevice.IosNative { udid, .. } => udid.clone(),
         ResolvedDevice.IosWda { url } => url.normalized.clone(),
     }
 }
 
 priv fn ResolvedDevice.wda_url_opt(d: ResolvedDevice) -> Option<str> {
     match d {
-        ResolvedDevice.Android { .. } => .None,
+        ResolvedDevice.Android { .. } | ResolvedDevice.IosNative { .. } => .None,
         ResolvedDevice.IosWda { url } => .Some(url.normalized.clone()),
     }
 }
 
-priv fn resolve_local_device(global: GlobalOptions) -> ResolvedDevice needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { CliError } {
+/// Smart bare-command device selection across Android (adb), zero-Xcode iOS 27+ (native helper), and loopback WDA.
+/// Auto-selects the sole ready device (ignoring unpaired/pre-iOS-27/unauthorized devices when another device is ready).
+pub fn select_default_resolved_device(
+    adb_devs: Vec<AdbDevice>,
+    ios_helper: Option<str>,
+    ios_native_devs: Vec<IosNativeDevice>,
+    wda_ready_url: Option<ParsedWdaUrl>,
+    wda_ready_udid: Option<str>,
+    ios_helper_error: Option<str>,
+) -> ResolvedDevice fails { CliError } {
+    let candidates: Vec<ResolvedDevice> = []
+    let labels: Vec<str> = []
+
+    for d in adb_devs {
+        if d.state.is_authorized() {
+            candidates.push(ResolvedDevice.Android { serial: d.serial.clone() })
+            labels.push("android:${d.serial}")
+        }
+    }
+
+    if ios_helper is .Some(hbin) {
+        for nd in ios_native_devs {
+            if nd.ready {
+                candidates.push(ResolvedDevice.IosNative { udid: nd.id.clone(), helper_bin: hbin.clone() })
+                let lbl = ios_native_display_label(nd)
+                if lbl == "-" {
+                    labels.push("ios:${nd.id}")
+                } else {
+                    labels.push("ios:${nd.id} ($lbl)")
+                }
+            }
+        }
+    }
+
+    if wda_ready_url is .Some(wurl) {
+        let dup_with_ready_native = false
+        if wda_ready_udid is .Some(wu) {
+            for nd in ios_native_devs {
+                if nd.ready && same_ios_udid(nd.id, wu) {
+                    dup_with_ready_native = true
+                    break
+                }
+            }
+        }
+        if !dup_with_ready_native {
+            candidates.push(ResolvedDevice.IosWda { url: wurl.clone() })
+            labels.push("ios-wda:${wurl.normalized}")
+        }
+    }
+
+    if candidates.len() == 1 {
+        return candidates[0].clone()
+    }
+    if candidates.len() > 1 {
+        fail bad_req(
+            "device_ambiguous",
+            "multiple ready devices connected (${std.text.join(labels, ", ")}); pass --device <id-or-name> or --wda-url <url>",
+        )
+    }
+
+    let hints: Vec<str> = adb_recovery_steps(adb_devs)
+    for nd in ios_native_devs {
+        if !nd.ready {
+            let h: str = if nd.recovery_hint is .Some(rh) {
+                rh.clone()
+            } else {
+                "iOS device ${nd.id} is ${nd.state}"
+            }
+            if !hints.contains(h) {
+                hints.push(h)
+            }
+        }
+    }
+    if ios_helper_error is .Some(err_msg) {
+        if hints.is_empty() {
+            fail runtime_err("ios_helper_error", err_msg)
+        }
+        if !hints.contains(err_msg) {
+            hints.push(err_msg.clone())
+        }
+    }
+    if !hints.is_empty() {
+        fail runtime_err("device_unavailable", "no ready local device connected: ${std.text.join(hints, "; ")}")
+    }
+    fail runtime_err(
+        "device_unavailable",
+        "no local device connected over Android (Wi-Fi, USB, emulator), zero-Xcode iOS 27+ (USB, Wi-Fi, Tailscale), or loopback iPhone WDA",
+    )
+}
+
+priv fn resolve_local_device(global: GlobalOptions) -> ResolvedDevice needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CliError } {
     if global.device.is_some() && global.wda_url.is_some() {
         fail bad_req("bad_request", "pass --wda-url or --device, not both")
     }
@@ -1329,9 +1539,8 @@ priv fn resolve_local_device(global: GlobalOptions) -> ResolvedDevice needs { st
             }
             return ResolvedDevice.IosWda { url: parsed }
         }
-        let adb_devs = adb_list_devices() catch {
-            TransportError { message } => fail runtime_err("device_unavailable", message),
-        }
+
+        let adb_devs: Vec<AdbDevice> = adb_list_devices() catch { TransportError { .. } => [] }
         for d in adb_devs {
             if d.serial == dev {
                 if !d.state.is_authorized() {
@@ -1343,25 +1552,65 @@ priv fn resolve_local_device(global: GlobalOptions) -> ResolvedDevice needs { st
                 return ResolvedDevice.Android { serial: dev }
             }
         }
-        fail bad_req("device_not_found", "Android device \"$dev\" is not attached; run `blood-phone devices`")
+
+        let (helper_opt, ios_devs) = discover_ios_native_devices_for_cli()?
+        if helper_opt is .Some(hbin) {
+            for nd in ios_devs {
+                if same_ios_udid(nd.id, dev) {
+                    if !nd.ready {
+                        let hint = nd.recovery_hint ?? "device state is ${nd.state}"
+                        fail runtime_err(
+                            "device_unavailable",
+                            "iOS device \"${nd.id}\" is not ready (${nd.state}); $hint",
+                        )
+                    }
+                    return ResolvedDevice.IosNative { udid: nd.id.clone(), helper_bin: hbin }
+                }
+            }
+            let name_matches: Vec<IosNativeDevice> = []
+            for nd in ios_devs {
+                if ios_native_device_matches_name(nd, dev) {
+                    name_matches.push(nd.clone())
+                }
+            }
+            if name_matches.len() == 1 {
+                let m = name_matches[0].clone()
+                if !m.ready {
+                    let hint = m.recovery_hint ?? "device state is ${m.state}"
+                    fail runtime_err(
+                        "device_unavailable",
+                        "iOS device \"${m.id}\" is not ready (${m.state}); $hint",
+                    )
+                }
+                return ResolvedDevice.IosNative { udid: m.id, helper_bin: hbin }
+            }
+            if name_matches.len() > 1 {
+                let ids: Vec<str> = []
+                for m in name_matches {
+                    ids.push(m.id.clone())
+                }
+                fail bad_req(
+                    "device_ambiguous",
+                    "device name \"$dev\" matches multiple iOS devices (${std.text.join(ids, ", ")}); pass the exact UDID with --device",
+                )
+            }
+        }
+
+        fail bad_req("device_not_found", "device \"$dev\" is not attached (checked Android adb and iOS 27+ native devices); run `blood-phone devices`")
     }
 
     let adb_devs: Vec<AdbDevice> = adb_list_devices() catch { TransportError { .. } => [] }
-    let ready: Vec<AdbDevice> = []
-    for d in adb_devs {
-        if d.state.is_authorized() {
-            ready.push(d.clone())
+    let helper_opt: Option<str> = .None
+    let ios_devs: Vec<IosNativeDevice> = []
+    let ios_helper_err: Option<str> = .None
+    try {
+        let (h, devs) = discover_ios_native_devices_for_cli()?
+        helper_opt = h
+        ios_devs = devs
+    } catch {
+        CliError { detail, .. } => {
+            ios_helper_err = .Some(detail)
         }
-    }
-    if ready.len() == 1 {
-        return ResolvedDevice.Android { serial: ready[0].serial.clone() }
-    }
-    if ready.len() > 1 {
-        let serials: Vec<str> = []
-        for r in ready {
-            serials.push(r.serial.clone())
-        }
-        fail bad_req("device_ambiguous", "multiple Android devices connected (${std.text.join(serials, ", ")}); pass --device <serial>")
     }
 
     let env_wda: str = if std.sys.Env.var("PHONE_CLI_WDA_URL") is .Some(v) {
@@ -1373,22 +1622,21 @@ priv fn resolve_local_device(global: GlobalOptions) -> ResolvedDevice needs { st
     } else {
         DEFAULT_WDA_URL
     }
+    let wda_ready_url: Option<ParsedWdaUrl> = .None
+    let wda_ready_udid: Option<str> = .None
     let wda_opt: Option<ParsedWdaUrl> = try {
         .Some(parse_loopback_wda_url(env_wda)?)
     } catch {
         TransportError { .. } => .None,
     }
     if wda_opt is .Some(wurl) {
-        if probe_wda_ready(wurl).is_some() {
-            return ResolvedDevice.IosWda { url: wurl }
+        if probe_wda_ready(wurl) is .Some(st) {
+            wda_ready_url = .Some(wurl)
+            wda_ready_udid = st.udid
         }
     }
 
-    if !adb_devs.is_empty() {
-        let hints = adb_recovery_steps(adb_devs)
-        fail runtime_err("device_unavailable", "no authorized Android device connected: ${std.text.join(hints, "; ")}")
-    }
-    fail runtime_err("device_unavailable", "no local device connected over Wi-Fi, USB, Android Emulator, or loopback iPhone WDA")
+    select_default_resolved_device(adb_devs, helper_opt, ios_devs, wda_ready_url, wda_ready_udid, ios_helper_err)?
 }
 
 priv fn map_interact_error(move err: InteractError) -> CliError {
@@ -1661,6 +1909,11 @@ priv fn execute_engine_command(
     }
 }
 
+priv fn is_http_url_like(raw: str) -> bool {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 priv fn exec_with_session(
     global: GlobalOptions,
     cmd: CliCommand,
@@ -1679,7 +1932,38 @@ priv fn exec_with_session(
             }
         }
         if existing_opt is .Some(existing) {
-            validate_resume_target(existing, global.device, global.wda_url) catch {
+            let is_saved_native_ios = existing.platform == Platform.Ios
+                && existing.wda_url.is_none()
+                && !is_http_url_like(existing.device)
+            let resume_device_arg = global.device.clone()
+            let native_helper_bin: Option<str> = .None
+            if is_saved_native_ios {
+                let hbin = match discover_ios_native_helper() catch {
+                    TransportError { message } => fail runtime_err("ios_helper_error", message),
+                } {
+                    HelperDiscovery.Found { path, .. } => path,
+                    HelperDiscovery.NotInstalled => fail runtime_err(
+                        "ios_helper_missing",
+                        "session \"${existing.id}\" is bound to native iOS 27+ device \"${existing.device}\", but no companion phone helper was found (~/.blood-phone/bin/phone, phone, or phone-cli on PATH)",
+                    ),
+                }
+                if resume_device_arg is .Some(raw_dev) {
+                    if !is_http_url_like(raw_dev) && !same_ios_udid(raw_dev, existing.device) {
+                        let nds: Vec<IosNativeDevice> = ios_native_list_devices(hbin) catch { TransportError { .. } => [] }
+                        let matches: Vec<str> = []
+                        for nd in nds {
+                            if ios_native_device_matches_name(nd, raw_dev) {
+                                matches.push(nd.id.clone())
+                            }
+                        }
+                        if matches.len() == 1 {
+                            resume_device_arg = .Some(matches[0].clone())
+                        }
+                    }
+                }
+                native_helper_bin = .Some(hbin)
+            }
+            validate_resume_target(existing, resume_device_arg, global.wda_url) catch {
                 SessionError { code, message, exit_code } => {
                     fail CliError { code, detail: message, exit_code }
                 }
@@ -1687,11 +1971,16 @@ priv fn exec_with_session(
             match existing.platform {
                 Platform.Android => ResolvedDevice.Android { serial: existing.device.clone() },
                 Platform.Ios => {
-                    let raw_u = existing.wda_url ?? existing.device
-                    let parsed = parse_loopback_wda_url(raw_u) catch {
-                        TransportError { message } => fail bad_req("bad_request", message),
+                    if is_saved_native_ios {
+                        let hbin = native_helper_bin ?? ""
+                        ResolvedDevice.IosNative { udid: existing.device.clone(), helper_bin: hbin }
+                    } else {
+                        let raw_u = existing.wda_url ?? existing.device
+                        let parsed = parse_loopback_wda_url(raw_u) catch {
+                            TransportError { message } => fail bad_req("bad_request", message),
+                        }
+                        ResolvedDevice.IosWda { url: parsed }
                     }
-                    ResolvedDevice.IosWda { url: parsed }
                 }
             }
         } else {
@@ -1723,7 +2012,16 @@ priv fn exec_with_session(
         }
     }
     if loaded_opt is .Some(saved) {
-        let val_res: Result<(), SessionError> = try validate_resume_target(saved, global.device, global.wda_url)
+        let resume_check_device: Option<str> = if global.device.is_some() {
+            if resolved is ResolvedDevice.IosNative { udid, .. } {
+                .Some(udid.clone())
+            } else {
+                global.device.clone()
+            }
+        } else {
+            .None
+        }
+        let val_res: Result<(), SessionError> = try validate_resume_target(saved, resume_check_device, global.wda_url)
         if val_res is .Err(SessionError { code, message, exit_code }) {
             release_session_lock(move lock)
             fail CliError { code, detail: message, exit_code }
@@ -1734,6 +2032,12 @@ priv fn exec_with_session(
     let exec_res: Result<CommandResult, CliError> = match resolved {
         ResolvedDevice.Android { serial } => {
             provide { AdbTransport(serial.clone()) } {
+                try execute_engine_command(mut engine, cmd, global)
+            }
+        }
+        ResolvedDevice.IosNative { udid, helper_bin } => {
+            let helper_sess = ios_native_helper_session_id(session_id)
+            provide { IosNativeTransport(helper_bin.clone(), udid.clone(), move helper_sess) } {
                 try execute_engine_command(mut engine, cmd, global)
             }
         }
@@ -1790,6 +2094,9 @@ priv fn exec_screenshot(
     let resolved = resolve_local_device(global)?
     let png_bytes: Vec<u8> = match resolved {
         ResolvedDevice.Android { serial } => adb_screenshot(serial) catch {
+            TransportError { message } => fail runtime_err("screenshot_error", message),
+        },
+        ResolvedDevice.IosNative { udid, helper_bin } => ios_native_screenshot(helper_bin, udid) catch {
             TransportError { message } => fail runtime_err("screenshot_error", message),
         },
         ResolvedDevice.IosWda { url } => wda_screenshot(url) catch {

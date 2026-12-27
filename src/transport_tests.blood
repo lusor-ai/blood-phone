@@ -343,3 +343,71 @@ test "adb open url validates RFC 3986 scheme rejects unsafe chars and single-quo
         assert rejected
     }
 }
+
+test "macos root system symlinks allowed strictly as session path ancestors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/private", 0o755)?
+        std.sys.Fs.create_dir_mode("/private/tmp", 0o755)?
+        std.sys.Fs.create_dir_mode("/private/var", 0o755)?
+        std.sys.Fs.create_dir_mode("/private/etc", 0o755)?
+        std.sys.Fs.symlink("private/tmp", "/tmp")?
+        std.sys.Fs.symlink("/private/var", "/var")?
+        std.sys.Fs.symlink("private/etc", "/etc")?
+
+        check_path_no_symlinks_for_os("/tmp/blood-sessions", true)?
+        ensure_private_sessions_dir_for_os("/tmp/blood-sessions", true)?
+        check_path_no_symlinks_for_os("/var/folders/blood-sessions", true)?
+        ensure_private_sessions_dir_for_os("/var/folders/blood-sessions", true)?
+        check_path_no_symlinks_for_os("/etc/blood-sessions", true)?
+        ensure_private_sessions_dir_for_os("/etc/blood-sessions", true)?
+
+        let leaf_tmp_refused = false
+        try { check_path_no_symlinks_for_os("/tmp", true)? } catch { SessionError { code, .. } => { leaf_tmp_refused = code == "unsafe_path" } }
+        assert leaf_tmp_refused
+
+        let leaf_tmp_slash_refused = false
+        try { ensure_private_sessions_dir_for_os("/tmp/", true)? } catch { SessionError { code, .. } => { leaf_tmp_slash_refused = code == "unsafe_path" } }
+        assert leaf_tmp_slash_refused
+
+        let linux_tmp_refused = false
+        try { check_path_no_symlinks_for_os("/tmp/blood-sessions", false)? } catch { SessionError { code, .. } => { linux_tmp_refused = code == "unsafe_path" } }
+        assert linux_tmp_refused
+
+        let linux_ensure_refused = false
+        try { ensure_private_sessions_dir_for_os("/tmp/blood-sessions", false)? } catch { SessionError { code, .. } => { linux_ensure_refused = code == "unsafe_path" } }
+        assert linux_ensure_refused
+
+        let linux_var_refused = false
+        try { check_path_no_symlinks_for_os("/var/folders/blood-sessions", false)? } catch { SessionError { code, .. } => { linux_var_refused = code == "unsafe_path" } }
+        assert linux_var_refused
+
+        std.sys.Fs.create_dir_mode("/tmp/dir", 0o700)?
+        std.sys.Fs.symlink("/private/tmp", "/tmp/dir/link")?
+        let nested_leaf_refused = false
+        try { check_path_no_symlinks_for_os("/tmp/dir/link", true)? } catch { SessionError { code, .. } => { nested_leaf_refused = code == "unsafe_path" } }
+        assert nested_leaf_refused
+
+        let nested_ancestor_refused = false
+        try { ensure_private_sessions_dir_for_os("/tmp/dir/link/sessions", true)? } catch { SessionError { code, .. } => { nested_ancestor_refused = code == "unsafe_path" } }
+        assert nested_ancestor_refused
+
+        std.sys.Fs.create_dir_mode("/private/opt", 0o755)?
+        std.sys.Fs.symlink("/private/opt", "/opt")?
+        let non_system_refused = false
+        try { check_path_no_symlinks_for_os("/opt/blood-sessions", true)? } catch { SessionError { code, .. } => { non_system_refused = code == "unsafe_path" } }
+        assert non_system_refused
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/other", 0o755)?
+        std.sys.Fs.symlink("/other", "/tmp")?
+
+        let wrong_target_check_refused = false
+        try { check_path_no_symlinks_for_os("/tmp/blood-sessions", true)? } catch { SessionError { code, .. } => { wrong_target_check_refused = code == "unsafe_path" } }
+        assert wrong_target_check_refused
+
+        let wrong_target_ensure_refused = false
+        try { ensure_private_sessions_dir_for_os("/tmp/blood-sessions", true)? } catch { SessionError { code, .. } => { wrong_target_ensure_refused = code == "unsafe_path" } }
+        assert wrong_target_ensure_refused
+    }
+}

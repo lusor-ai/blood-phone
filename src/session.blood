@@ -92,8 +92,34 @@ pub fn default_sessions_dir() -> str needs { std.sys.Env } {
     std.path.join(std.path.join(home, ".blood-phone"), "sessions")
 }
 
-/// Validates every existing prefix component of path is not a symbolic link.
-pub fn check_path_no_symlinks(path: str) needs { std.sys.Fs } fails { SessionError } {
+priv fn is_macos_system_symlink_ancestor(prefix: str, full_norm: str, is_macos: bool) -> bool needs { std.sys.Fs } {
+    if !is_macos || prefix == full_norm {
+        return false
+    }
+    let expected = if prefix == "/tmp" {
+        "private/tmp"
+    } else if prefix == "/var" {
+        "private/var"
+    } else if prefix == "/etc" {
+        "private/etc"
+    } else {
+        return false
+    }
+    let target_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_link(prefix)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    if target_opt is .Some(target) {
+        target == expected || target == "/$expected"
+    } else {
+        false
+    }
+}
+
+/// Validates every existing prefix component of path is not a symbolic link,
+/// permitting verified macOS root system symlinks strictly as ancestor prefixes when is_macos is true.
+pub fn check_path_no_symlinks_for_os(path: str, is_macos: bool) needs { std.sys.Fs } fails { SessionError } {
     let norm = std.path.normalize(path)
     let n = norm.len()
     let i: u64 = 0
@@ -114,13 +140,18 @@ pub fn check_path_no_symlinks(path: str) needs { std.sys.Fs } fails { SessionErr
                 }
             }
             if st_opt is .Some(st) {
-                if st.kind == std.sys.FileKind.Symlink {
+                if st.kind == std.sys.FileKind.Symlink && !is_macos_system_symlink_ancestor(prefix, norm, is_macos) {
                     fail SessionError { code: "unsafe_path", message: "refusing symbolic link in session path: $prefix", exit_code: 2 }
                 }
             }
         }
         i = next_slash
     }
+}
+
+/// Validates every existing prefix component of path is not a symbolic link.
+pub fn check_path_no_symlinks(path: str) needs { std.sys.Fs } fails { SessionError } {
+    check_path_no_symlinks_for_os(path, std.os.target() is .MacOs)?
 }
 
 priv fn verify_dir_private_mode(norm: str, st: std.sys.Stat) fails { SessionError } {
@@ -154,8 +185,10 @@ priv fn verify_existing_private_sessions_dir(dir: str) needs { std.sys.Fs } fail
     verify_dir_private_mode(norm, st)?
 }
 
-priv fn ensure_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { SessionError } {
-    check_path_no_symlinks(dir)?
+/// Creates and validates a 0700 sessions directory, permitting verified macOS root system symlinks
+/// strictly as ancestor prefixes when is_macos is true.
+pub fn ensure_private_sessions_dir_for_os(dir: str, is_macos: bool) needs { std.sys.Fs } fails { SessionError } {
+    check_path_no_symlinks_for_os(dir, is_macos)?
     let norm = std.path.normalize(dir)
     let n = norm.len()
     let i: u64 = 0
@@ -184,9 +217,10 @@ priv fn ensure_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { Sessi
                     }
                 }
                 if st.kind == std.sys.FileKind.Symlink {
-                    fail SessionError { code: "unsafe_path", message: "refusing symbolic link at '$prefix'", exit_code: 2 }
-                }
-                if st.kind != std.sys.FileKind.Dir {
+                    if !is_macos_system_symlink_ancestor(prefix, norm, is_macos) {
+                        fail SessionError { code: "unsafe_path", message: "refusing symbolic link at '$prefix'", exit_code: 2 }
+                    }
+                } else if st.kind != std.sys.FileKind.Dir {
                     fail SessionError { code: "unsafe_path", message: "session ancestor is not a directory: '$prefix'", exit_code: 2 }
                 }
             }
@@ -200,6 +234,10 @@ priv fn ensure_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { Sessi
         }
     }
     verify_dir_private_mode(norm, final_st)?
+}
+
+priv fn ensure_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { SessionError } {
+    ensure_private_sessions_dir_for_os(dir, std.os.target() is .MacOs)?
 }
 
 /// Exclusive per-session advisory file lock held across load/execute/save and --stop.
@@ -282,6 +320,17 @@ pub fn release_session_lock(move lock: SessionLock) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move fd)
 }
 
+priv fn session_is_ios_wda(saved: PersistedSession) -> bool {
+    if saved.platform != Platform.Ios {
+        return false
+    }
+    if saved.wda_url.is_some() {
+        return true
+    }
+    let lower = std.text.ascii_lower_str(saved.device.trim())
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 /// Validates that any explicit --device or --wda-url passed with an existing --id matches the saved session.
 /// Fails closed (exit 2) on any conflicting flag or platform mismatch.
 pub fn validate_resume_target(
@@ -296,21 +345,28 @@ pub fn validate_resume_target(
             exit_code: 2,
         }
     }
+    let saved_is_wda = session_is_ios_wda(saved)
     if explicit_wda_url is .Some(raw_wda) {
         let parsed = parse_loopback_wda_url(raw_wda) catch {
             TransportError { message } => fail SessionError { code: "bad_request", message, exit_code: 2 },
         }
-        if saved.platform != Platform.Ios {
+        if !saved_is_wda {
+            let bound_desc = if saved.platform == Platform.Android {
+                "android device \"${saved.device}\""
+            } else {
+                "native iOS device \"${saved.device}\""
+            }
             fail SessionError {
                 code: "device_mismatch",
-                message: "session \"${saved.id}\" is bound to android device \"${saved.device}\", not --wda-url \"${parsed.normalized}\"; nothing was sent",
+                message: "session \"${saved.id}\" is bound to $bound_desc, not --wda-url \"${parsed.normalized}\"; nothing was sent",
                 exit_code: 2,
             }
         }
-        if parsed.normalized != saved.device {
+        let saved_wda = saved.wda_url ?? saved.device
+        if parsed.normalized != saved_wda {
             fail SessionError {
                 code: "device_mismatch",
-                message: "session \"${saved.id}\" is bound to iOS WDA \"${saved.device}\", not \"${parsed.normalized}\"; nothing was sent",
+                message: "session \"${saved.id}\" is bound to iOS WDA \"$saved_wda\", not \"${parsed.normalized}\"; nothing was sent",
                 exit_code: 2,
             }
         }
@@ -322,20 +378,33 @@ pub fn validate_resume_target(
             let parsed = parse_loopback_wda_url(dev) catch {
                 TransportError { message } => fail SessionError { code: "bad_request", message, exit_code: 2 },
             }
-            if saved.platform != Platform.Ios || parsed.normalized != saved.device {
+            let saved_wda = saved.wda_url ?? saved.device
+            if !saved_is_wda || parsed.normalized != saved_wda {
                 fail SessionError {
                     code: "device_mismatch",
                     message: "session \"${saved.id}\" is bound to ${saved.platform.as_str()} device \"${saved.device}\", not \"${parsed.normalized}\"; nothing was sent",
                     exit_code: 2,
                 }
             }
-        } else {
-            if saved.platform != Platform.Android || dev != saved.device {
+        } else if saved.platform == Platform.Android {
+            if dev != saved.device {
                 fail SessionError {
                     code: "device_mismatch",
-                    message: "session \"${saved.id}\" is bound to ${saved.platform.as_str()} device \"${saved.device}\", not android serial \"$dev\"; nothing was sent",
+                    message: "session \"${saved.id}\" is bound to android device \"${saved.device}\", not \"$dev\"; nothing was sent",
                     exit_code: 2,
                 }
+            }
+        } else if saved_is_wda {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to iOS WDA \"${saved.device}\", not \"$dev\"; nothing was sent",
+                exit_code: 2,
+            }
+        } else if !same_ios_udid(dev, saved.device) {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to native iOS device \"${saved.device}\", not \"$dev\"; nothing was sent",
+                exit_code: 2,
             }
         }
     }

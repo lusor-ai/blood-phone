@@ -1,6 +1,6 @@
 # blood-phone
 
-> Pure-Blood single-binary CLI and stdio MCP server for controlling local Android (adb) and loopback iPhone (WebDriverAgent) devices. 1.45 MiB stripped binary, 1.17 ms median cold start, zero third-party dependencies, zero std.Unsafe, zero C FFI, zero model API keys.
+> Pure-Blood single-binary CLI and stdio MCP server for controlling local Android (adb), zero-Xcode iOS 27+ iPhone (via companion phone helper), and loopback iPhone (WebDriverAgent) devices. 1.53 MiB stripped binary, 1.17 ms median cold start, zero third-party Blood packages, zero std.Unsafe, zero C FFI, zero model API keys.
 
 ## Quick start
 
