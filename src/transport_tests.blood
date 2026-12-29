@@ -101,18 +101,18 @@ test "session resume rejects conflicting --id and --device or --wda-url fail-clo
         platform: Platform.Android,
         device: "emulator-5554",
     }
-    validate_resume_target(android_sess, .Some("emulator-5554"), .None)?
+    validate_resume_target(android_sess, .Some("emulator-5554"), .None, .None)?
 
     let diff_and = false
-    try { validate_resume_target(android_sess, .Some("emulator-5574"), .None)? } catch { SessionError { code, .. } => { diff_and = code == "device_mismatch" } }
+    try { validate_resume_target(android_sess, .Some("emulator-5574"), .None, .None)? } catch { SessionError { code, .. } => { diff_and = code == "device_mismatch" } }
     assert diff_and
 
     let cross_wda = false
-    try { validate_resume_target(android_sess, .None, .Some("http://127.0.0.1:8100"))? } catch { SessionError { code, .. } => { cross_wda = code == "device_mismatch" } }
+    try { validate_resume_target(android_sess, .None, .Some("http://127.0.0.1:8100"), .None)? } catch { SessionError { code, .. } => { cross_wda = code == "device_mismatch" } }
     assert cross_wda
 
     let both = false
-    try { validate_resume_target(android_sess, .Some("emulator-5554"), .Some("http://127.0.0.1:8100"))? } catch { SessionError { code, .. } => { both = code == "bad_request" } }
+    try { validate_resume_target(android_sess, .Some("emulator-5554"), .Some("http://127.0.0.1:8100"), .None)? } catch { SessionError { code, .. } => { both = code == "bad_request" } }
     assert both
 
     let ios_sess = PersistedSession {
@@ -121,9 +121,9 @@ test "session resume rejects conflicting --id and --device or --wda-url fail-clo
         device: "http://127.0.0.1:8100",
         wda_url: .Some("http://127.0.0.1:8100"),
     }
-    validate_resume_target(ios_sess, .None, .Some("http://127.0.0.1:8100/"))?
+    validate_resume_target(ios_sess, .None, .Some("http://127.0.0.1:8100/"), .None)?
     let diff_port = false
-    try { validate_resume_target(ios_sess, .None, .Some("http://127.0.0.1:8101"))? } catch { SessionError { code, .. } => { diff_port = code == "device_mismatch" } }
+    try { validate_resume_target(ios_sess, .None, .Some("http://127.0.0.1:8101"), .None)? } catch { SessionError { code, .. } => { diff_port = code == "device_mismatch" } }
     assert diff_port
 }
 
@@ -409,5 +409,264 @@ test "macos root system symlinks allowed strictly as session path ancestors" {
         let wrong_target_ensure_refused = false
         try { ensure_private_sessions_dir_for_os("/tmp/blood-sessions", true)? } catch { SessionError { code, .. } => { wrong_target_ensure_refused = code == "unsafe_path" } }
         assert wrong_target_ensure_refused
+    }
+}
+
+test "wda_long_tap sends POST /gestures/longPress with clamped duration_ms" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let bind_addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.parse("127.0.0.1")?, port: 0u16 }
+        let listener = std.sys.Net.listen(bind_addr, std.sys.ListenOptions { backlog: 4, reuse_addr: true })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let url = parse_loopback_wda_url("http://127.0.0.1:$port")?
+
+        scope {
+            let srv = fork {
+                let conn = std.sys.Net.accept(listener) catch {
+                    std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                }
+                defer std.sys.Net.close_quiet(move conn)
+                let req_bytes = std.bytes.Bytes.with_capacity(1024)
+                let _ = std.sys.Net.recv_upto(conn, mut req_bytes, 4096) catch {
+                    std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                }
+                let body = "{\"status\":\"ok\",\"message\":\"long pressed\"}"
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+                std.sys.Net.send(conn, std.bytes.of_str(resp).view_of()) catch {
+                    std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                }
+                req_bytes.to_str() catch {
+                    std.Malformed { .. } => fail TransportError { message: "non-utf8 request" },
+                }
+            }
+
+            let call_res: Result<(), TransportError> = try wda_long_tap(url, Point { x: 120, y: 340 }, 1250)
+            match call_res {
+                .Ok(_) => {
+                    let raw_req = match std.tasks.Task.join(move srv) {
+                        .Ok(s) => s,
+                        .Err(_) => fail TransportError { message: "mock WDA server task failed" },
+                    }
+                    assert raw_req.starts_with("POST /gestures/longPress HTTP/1.1")
+                    assert raw_req.contains("\"rect\":\"{{120,340},{0,0}}\"")
+                    assert raw_req.contains("\"duration_ms\":1250")
+                }
+                .Err(e) => {
+                    std.tasks.Task.cancel(move srv)
+                    fail e
+                }
+            }
+        }
+    }
+}
+
+priv fn mock_wda_find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len() < 4u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    let end = buf.len() - 3u64
+    while i < end {
+        if buf[i] == 13u8 && buf[i + 1u64] == 10u8 && buf[i + 2u64] == 13u8 && buf[i + 3u64] == 10u8 {
+            return .Some(i + 4u64)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn mock_wda_parse_content_length(headers: str) -> u64 {
+    for line in headers.split("\r\n") {
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("content-length:") {
+            let val_str = line[15..line.len()].trim()
+            return std.text.parse_u64(val_str) catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+        }
+    }
+    0u64
+}
+
+priv fn mock_wda_read_request(conn: std.os.Fd) -> str needs { std.sys.Net } fails { TransportError } {
+    let req_bytes = std.bytes.Bytes.with_capacity(1024)
+    let hdr_end_opt: Option<u64> = .None
+    let content_len: u64 = 0u64
+    while req_bytes.len() < 65_536u64 {
+        let n = std.sys.Net.recv_upto(conn, mut req_bytes, 4096) catch {
+            std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+        }
+        if n == 0u64 {
+            break
+        }
+        if hdr_end_opt.is_none() {
+            if mock_wda_find_header_end(req_bytes.view_of()) is .Some(end_idx) {
+                let hdr_text = std.text.from_utf8_slice(req_bytes.view_of()[0..end_idx]) catch {
+                    std.Malformed { .. } => fail TransportError { message: "non-utf8 request headers" },
+                }
+                content_len = mock_wda_parse_content_length(hdr_text)
+                hdr_end_opt = .Some(end_idx)
+            }
+        }
+        if hdr_end_opt is .Some(end_idx) {
+            if req_bytes.len() >= end_idx + content_len {
+                break
+            }
+        }
+    }
+    req_bytes.to_str() catch {
+        std.Malformed { .. } => fail TransportError { message: "non-utf8 request" },
+    }
+}
+
+priv fn mock_wda_send_response(conn: std.os.Fd, status_line: str, body: str) needs { std.sys.Net } fails { TransportError } {
+    let resp = "HTTP/1.1 $status_line\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+    std.sys.Net.send(conn, std.bytes.of_str(resp).view_of()) catch {
+        std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+    }
+}
+
+test "wda open_app uses POST /inputs/open_url for http and https URLs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let url = parse_loopback_wda_url("http://127.0.0.1:$port")?
+
+        scope {
+            let srv = fork {
+                let conn = std.sys.Net.accept(listener) catch {
+                    std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                }
+                defer std.sys.Net.close_quiet(move conn)
+                let req = mock_wda_read_request(conn)?
+                mock_wda_send_response(conn, "200 OK", "{\"ok\":true}")?
+                req
+            }
+
+            let call_res: Result<(), TransportError> = try {
+                provide { WdaTransport(url.clone()) } {
+                    DeviceTransport.open_app("https://example.com/docs", .None)?
+                }
+            }
+            match call_res {
+                .Ok(_) => {
+                    let raw_req = match std.tasks.Task.join(move srv) {
+                        .Ok(s) => s,
+                        .Err(_) => fail TransportError { message: "mock WDA server task failed" },
+                    }
+                    assert raw_req.starts_with("POST /inputs/open_url HTTP/1.1")
+                    assert raw_req.contains("\"url\":\"https://example.com/docs\"")
+                }
+                .Err(e) => {
+                    std.tasks.Task.cancel(move srv)
+                    fail e
+                }
+            }
+        }
+    }
+}
+
+test "wda_open_url falls back to POST /url on 404 and allowlist 403" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(str, str)> = [
+            ("404 Not Found", "{\"error\":\"unknown command\"}"),
+            ("403 Forbidden", "{\"error\":\"denied_by_policy: POST /inputs/open_url is outside the Lusor endpoint allowlist\"}"),
+        ]
+        for (status_line, err_body) in cases {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let url = parse_loopback_wda_url("http://127.0.0.1:$port")?
+            let st_copy = status_line.clone()
+            let body_copy = err_body.clone()
+
+            scope {
+                let srv = fork {
+                    let reqs: Vec<str> = []
+                    {
+                        let c1 = std.sys.Net.accept(listener) catch {
+                            std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                        }
+                        defer std.sys.Net.close_quiet(move c1)
+                        reqs.push(mock_wda_read_request(c1)?)
+                        mock_wda_send_response(c1, st_copy, body_copy)?
+                    }
+                    {
+                        let c2 = std.sys.Net.accept(listener) catch {
+                            std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                        }
+                        defer std.sys.Net.close_quiet(move c2)
+                        reqs.push(mock_wda_read_request(c2)?)
+                        mock_wda_send_response(c2, "200 OK", "{\"value\":null}")?
+                    }
+                    reqs
+                }
+
+                let call_res: Result<(), TransportError> = try wda_open_url(url, "http://example.com")
+                match call_res {
+                    .Ok(_) => {
+                        let reqs = match std.tasks.Task.join(move srv) {
+                            .Ok(r) => r,
+                            .Err(_) => fail TransportError { message: "mock WDA fallback server task failed" },
+                        }
+                        assert reqs.len() == 2
+                        assert reqs[0].starts_with("POST /inputs/open_url HTTP/1.1")
+                        assert reqs[1].starts_with("POST /url HTTP/1.1")
+                        assert reqs[1].contains("\"url\":\"http://example.com\"")
+                    }
+                    .Err(e) => {
+                        std.tasks.Task.cancel(move srv)
+                        fail e
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "wda_open_url does not fall back on policy 400 or 403" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases: Vec<(str, str)> = [
+            ("400 Bad Request", "{\"error\":\"unsupported URL scheme\"}"),
+            ("403 Forbidden", "{\"error\":\"denied_by_policy: URL scheme blocked\"}"),
+        ]
+        for (status_line, err_body) in cases {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let url = parse_loopback_wda_url("http://127.0.0.1:$port")?
+            let st_copy = status_line.clone()
+            let body_copy = err_body.clone()
+
+            scope {
+                let srv = fork {
+                    let conn = std.sys.Net.accept(listener) catch {
+                        std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                    }
+                    defer std.sys.Net.close_quiet(move conn)
+                    let req = mock_wda_read_request(conn)?
+                    mock_wda_send_response(conn, st_copy, body_copy)?
+                    req
+                }
+
+                let call_res: Result<(), TransportError> = try wda_open_url(url, "https://example.com")
+                match call_res {
+                    .Ok(_) => {
+                        std.tasks.Task.cancel(move srv)
+                        fail TransportError { message: "expected policy error without fallback" }
+                    }
+                    .Err(e) => {
+                        assert e.message.contains("WDA /inputs/open_url returned HTTP")
+                        let raw_req = match std.tasks.Task.join(move srv) {
+                            .Ok(s) => s,
+                            .Err(_) => fail TransportError { message: "mock WDA policy server task failed" },
+                        }
+                        assert raw_req.starts_with("POST /inputs/open_url HTTP/1.1")
+                    }
+                }
+            }
+        }
     }
 }

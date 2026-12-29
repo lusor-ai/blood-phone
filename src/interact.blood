@@ -232,11 +232,18 @@ pub struct TransportError {
     pub message: str,
 }
 
-/// Blood typed effect for local device transports (ADB, loopback ios-wda, or test fakes).
+/// Default, minimum, and maximum long-tap hold durations in milliseconds.
+pub const DEFAULT_LONG_TAP_MS: u32 = 600
+pub const MIN_LONG_TAP_MS: u32 = 50
+pub const MAX_LONG_TAP_MS: u32 = 10_000
+
+/// Blood typed effect for local device transports (ADB, loopback ios-wda, native iOS, vphone, or test fakes).
 pub service DeviceTransport {
     fn platform() -> Platform
     fn read_screen() -> RawScreen fails { TransportError }
     fn tap(point: Point) fails { TransportError }
+    fn long_tap(point: Point, duration_ms: u32) fails { TransportError }
+    fn check_untargeted_type() fails { TransportError }
     fn type_text(text: str, clear: bool) fails { TransportError }
     fn set_value(frame: Frame, value: str) fails { TransportError }
     fn swipe(start: Point, end: Point, duration_ms: u32) fails { TransportError }
@@ -538,18 +545,33 @@ priv fn ranges_continuous(a: Option<NodeRange>, b: Option<NodeRange>) -> bool {
     }
 }
 
-priv fn elements_continuous(a: InteractElement, b: InteractElement) -> bool {
+priv fn opt_str_is_empty(a: Option<str>) -> bool {
+    if a is .Some(x) {
+        trim_ecmascript(x).is_empty()
+    } else {
+        true
+    }
+}
+
+priv fn elements_continuous(a: InteractElement, b: InteractElement, check_value: bool) -> bool {
     a.class_name == b.class_name
         && a.text == b.text
         && a.desc == b.desc
         && a.id == b.id
-        && a.value == b.value
+        && (!check_value || a.value == b.value)
+        && a.checked == b.checked
+        && (a.selected ?? false) == (b.selected ?? false)
+        && (a.disabled ?? false) == (b.disabled ?? false)
         && ranges_continuous(a.range, b.range)
         && frames_continuous(a.frame, b.frame)
 }
 
-priv fn is_snapshot_continuous(restored: SnapshotScreen, live: RawScreen) -> bool {
+priv fn is_snapshot_continuous(restored: SnapshotScreen, live: RawScreen, target_idx: u64) -> bool {
     if !opt_str_trimmed_eq(restored.app, live.app) {
+        return false
+    }
+    let restored_app_empty = opt_str_is_empty(restored.app)
+    if restored_app_empty && restored.elements.len() == 0 {
         return false
     }
     if restored.size != live.size {
@@ -561,7 +583,7 @@ priv fn is_snapshot_continuous(restored: SnapshotScreen, live: RawScreen) -> boo
     let n = restored.elements.len()
     let i: u64 = 0
     while i < n {
-        if !elements_continuous(restored.elements[i], live.elements[i]) {
+        if !elements_continuous(restored.elements[i], live.elements[i], i == target_idx) {
             return false
         }
         i += 1
@@ -742,7 +764,7 @@ priv fn resolve_ref_target(
             }
         }
         let continuous = if active_snap_copy is .Some(restored_snap) {
-            is_snapshot_continuous(restored_snap, live)
+            is_snapshot_continuous(restored_snap, live, matched_idx)
         } else {
             false
         }
@@ -848,6 +870,25 @@ pub fn InteractEngine.tap(
     resolved
 }
 
+/// Resolves target, invalidates the active snapshot, and dispatches a long tap at box center.
+pub fn InteractEngine.long_tap(
+    mut engine: InteractEngine,
+    target: Target,
+    duration_ms: u32,
+) -> ResolvedTarget needs { DeviceTransport } fails { InteractError } {
+    if duration_ms < MIN_LONG_TAP_MS || duration_ms > MAX_LONG_TAP_MS {
+        fail InteractError.InvalidTarget {
+            message: "long-tap duration must be between $MIN_LONG_TAP_MS and $MAX_LONG_TAP_MS ms",
+        }
+    }
+    let resolved = engine.resolve_target(target)?
+    engine.invalidate()
+    DeviceTransport.long_tap(resolved.point, duration_ms) catch {
+        TransportError { message } => fail InteractError.Driver { message },
+    }
+    resolved
+}
+
 /// Fills target with text. iOS PickerWheel dispatches set_value without tapping; Android taps and types.
 pub fn InteractEngine.fill(
     mut engine: InteractEngine,
@@ -913,6 +954,9 @@ pub fn InteractEngine.type_text(
     }
     if contains_nul_byte(text) {
         fail InteractError.InvalidTarget { message: "type text must not contain NUL bytes" }
+    }
+    DeviceTransport.check_untargeted_type() catch {
+        TransportError { message } => fail InteractError.Driver { message },
     }
     engine.invalidate()
     DeviceTransport.type_text(text, clear) catch {

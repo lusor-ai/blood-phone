@@ -4,6 +4,8 @@ namespace phone_cli_blood
 priv enum RecordedCall {
     ReadScreen,
     Tap { point: Point },
+    LongTap { point: Point, duration_ms: u32 },
+    CheckUntargetedType,
     TypeText { text: str, clear: bool },
     SetValue { frame: Frame, value: str },
     Swipe { start: Point, end: Point, duration_ms: u32 },
@@ -18,6 +20,7 @@ priv struct FakeState {
     platform: Platform,
     screen: RawScreen,
     calls: Vec<RecordedCall>,
+    untargeted_type_error: Option<str>,
 }
 
 priv fn fake_state_empty() -> FakeState {
@@ -25,11 +28,13 @@ priv fn fake_state_empty() -> FakeState {
         platform: Platform.Android,
         screen: RawScreen { elements: [] },
         calls: [],
+        untargeted_type_error: .None,
     }
 }
 
 priv service FakeControl {
     fn configure(platform: Platform, move screen: RawScreen)
+    fn set_untargeted_type_error(err: Option<str>)
     fn calls() -> Vec<RecordedCall>
     fn read_count() -> u64
 }
@@ -50,6 +55,20 @@ priv layer FakeDevice: DeviceTransport, FakeControl {
     fn tap(point: Point) fails { TransportError } {
         state.with_mutex { mut s =>
             s.calls.push(RecordedCall.Tap { point })
+        }
+    }
+    fn long_tap(point: Point, duration_ms: u32) fails { TransportError } {
+        state.with_mutex { mut s =>
+            s.calls.push(RecordedCall.LongTap { point, duration_ms })
+        }
+    }
+    fn check_untargeted_type() fails { TransportError } {
+        let err_opt = state.with_mutex { mut s =>
+            s.calls.push(RecordedCall.CheckUntargetedType)
+            s.untargeted_type_error.clone()
+        }
+        if err_opt is .Some(message) {
+            fail TransportError { message }
         }
     }
     fn type_text(text: str, clear: bool) fails { TransportError } {
@@ -91,6 +110,12 @@ priv layer FakeDevice: DeviceTransport, FakeControl {
             s.platform = platform
             s.screen = move screen
             s.calls.clear()
+            s.untargeted_type_error = .None
+        }
+    }
+    fn set_untargeted_type_error(err: Option<str>) {
+        state.with_mutex { mut s =>
+            s.untargeted_type_error = err.clone()
         }
     }
     fn calls() -> Vec<RecordedCall> {
@@ -456,5 +481,264 @@ test "ios picker wheel dispatches set_value while android taps and types" {
         assert calls.len() == 3
         assert calls[1] == RecordedCall.Tap { point: Point { x: 80, y: 390 } }
         assert calls[2] == RecordedCall.TypeText { text: "9", clear: true }
+    }
+}
+
+test "home screen continuity allows empty app and sibling value ticks but rejects target value or app drift" {
+    let clock_t1 = InteractElement {
+        ref_id: .Some("e0"),
+        frame: Frame { x: 40, y: 100, width: 60, height: 60 },
+        text: .Some("Clock"),
+        desc: .None,
+        id: .None,
+        class_name: "XCUIElementTypeIcon",
+        value: .Some("7:14 PM"),
+    }
+    let health = InteractElement {
+        ref_id: .Some("e1"),
+        frame: Frame { x: 140, y: 100, width: 60, height: 60 },
+        text: .Some("Health"),
+        desc: .None,
+        id: .None,
+        class_name: "XCUIElementTypeIcon",
+        value: .None,
+    }
+    let restored = SnapshotScreen {
+        seq: 5,
+        size: .Some(ScreenSize { width: 393, height: 852 }),
+        app: .None,
+        elements: [clock_t1.clone(), health],
+        formatted: .None,
+    }
+
+    let clock_t2 = InteractElement {
+        ref_id: .None,
+        frame: Frame { x: 40, y: 100, width: 60, height: 60 },
+        text: .Some("Clock"),
+        desc: .None,
+        id: .None,
+        class_name: "XCUIElementTypeIcon",
+        value: .Some("7:15 PM"),
+    }
+    let health_live = InteractElement {
+        ref_id: .None,
+        frame: Frame { x: 140, y: 100, width: 60, height: 60 },
+        text: .Some("Health"),
+        desc: .None,
+        id: .None,
+        class_name: "XCUIElementTypeIcon",
+        value: .None,
+    }
+
+    provide { FakeDevice } {
+        let live_home_same = RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [clock_t1.clone(), health_live.clone()],
+            formatted: .None,
+        }
+        FakeControl.configure(Platform.Ios, move live_home_same)
+        let engine_same = InteractEngine.new()
+        engine_same.restore_persisted(5, .Some(restored.clone()))
+        let tap_same = engine_same.tap(Target.Ref { ref_id: "e1", seq: .Some(5) })?
+        assert tap_same.point == Point { x: 170, y: 130 }
+        assert FakeControl.calls().len() == 2
+
+        let live_home_tick = RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [clock_t2.clone(), health_live.clone()],
+            formatted: .None,
+        }
+        FakeControl.configure(Platform.Ios, move live_home_tick)
+        let engine_tick = InteractEngine.new()
+        engine_tick.restore_persisted(5, .Some(restored.clone()))
+        let tap_tick = engine_tick.tap(Target.Ref { ref_id: "e1", seq: .Some(5) })?
+        assert tap_tick.point == Point { x: 170, y: 130 }
+        assert FakeControl.calls().len() == 2
+
+        let live_target_tick = RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [clock_t2.clone(), health_live.clone()],
+            formatted: .None,
+        }
+        FakeControl.configure(Platform.Ios, move live_target_tick)
+        let engine_target_stale = InteractEngine.new()
+        engine_target_stale.restore_persisted(5, .Some(restored.clone()))
+        let got_target_stale = false
+        try {
+            let _ = engine_target_stale.tap(Target.Ref { ref_id: "e0", seq: .Some(5) })?
+        } catch {
+            InteractError.StaleRef { current_seq, screen, .. } => {
+                got_target_stale = true
+                assert current_seq == 6
+                assert screen.is_some()
+            }
+            _ => assert false,
+        }
+        assert got_target_stale
+        assert FakeControl.calls().len() == 1
+        assert FakeControl.calls()[0] == RecordedCall.ReadScreen
+
+        let live_app_opened = RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .Some("com.apple.Health"),
+            elements: [clock_t2, health_live],
+            formatted: .None,
+        }
+        FakeControl.configure(Platform.Ios, move live_app_opened)
+        let engine_app_stale = InteractEngine.new()
+        engine_app_stale.restore_persisted(5, .Some(restored))
+        let got_app_stale = false
+        try {
+            let _ = engine_app_stale.tap(Target.Ref { ref_id: "e1", seq: .Some(5) })?
+        } catch {
+            InteractError.StaleRef { current_seq, screen, .. } => {
+                got_app_stale = true
+                assert current_seq == 6
+                assert screen.is_some()
+            }
+            _ => assert false,
+        }
+        assert got_app_stale
+        assert FakeControl.calls().len() == 1
+        assert FakeControl.calls()[0] == RecordedCall.ReadScreen
+    }
+}
+
+test "empty-app continuity rejects checked selected or disabled state flips with StaleRef" {
+    let base_el = InteractElement {
+        ref_id: .Some("e0"),
+        frame: Frame { x: 24, y: 120, width: 340, height: 48 },
+        text: .Some("Airplane Mode"),
+        desc: .None,
+        id: .Some("airplane_switch"),
+        class_name: "XCUIElementTypeSwitch",
+        value: .None,
+        range: .None,
+        interactive: true,
+        checked: .Some(false),
+        selected: .Some(false),
+        disabled: .Some(false),
+    }
+    let restored = SnapshotScreen {
+        seq: 9,
+        size: .Some(ScreenSize { width: 393, height: 852 }),
+        app: .None,
+        elements: [base_el.clone()],
+        formatted: .None,
+    }
+
+    provide { FakeDevice } {
+        let flipped_checked = InteractElement { ref_id: .None, checked: .Some(true), ..base_el.clone() }
+        FakeControl.configure(Platform.Ios, RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [flipped_checked],
+            formatted: .None,
+        })
+        let eng_checked = InteractEngine.new()
+        eng_checked.restore_persisted(9, .Some(restored.clone()))
+        let stale_checked = false
+        try {
+            let _ = eng_checked.tap(Target.Ref { ref_id: "e0", seq: .Some(9) })?
+        } catch {
+            InteractError.StaleRef { current_seq, screen, .. } => {
+                stale_checked = true
+                assert current_seq == 10
+                assert screen.is_some()
+            }
+            _ => assert false,
+        }
+        assert stale_checked
+        assert FakeControl.calls().len() == 1
+        assert FakeControl.calls()[0] == RecordedCall.ReadScreen
+
+        let flipped_selected = InteractElement { ref_id: .None, selected: .Some(true), ..base_el.clone() }
+        FakeControl.configure(Platform.Ios, RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [flipped_selected],
+            formatted: .None,
+        })
+        let eng_selected = InteractEngine.new()
+        eng_selected.restore_persisted(9, .Some(restored.clone()))
+        let stale_selected = false
+        try {
+            let _ = eng_selected.tap(Target.Ref { ref_id: "e0", seq: .Some(9) })?
+        } catch {
+            InteractError.StaleRef { current_seq, screen, .. } => {
+                stale_selected = true
+                assert current_seq == 10
+                assert screen.is_some()
+            }
+            _ => assert false,
+        }
+        assert stale_selected
+        assert FakeControl.calls().len() == 1
+        assert FakeControl.calls()[0] == RecordedCall.ReadScreen
+
+        let flipped_disabled = InteractElement { ref_id: .None, disabled: .Some(true), ..base_el.clone() }
+        FakeControl.configure(Platform.Ios, RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [flipped_disabled],
+            formatted: .None,
+        })
+        let eng_disabled = InteractEngine.new()
+        eng_disabled.restore_persisted(9, .Some(restored.clone()))
+        let stale_disabled = false
+        try {
+            let _ = eng_disabled.tap(Target.Ref { ref_id: "e0", seq: .Some(9) })?
+        } catch {
+            InteractError.StaleRef { current_seq, screen, .. } => {
+                stale_disabled = true
+                assert current_seq == 10
+                assert screen.is_some()
+            }
+            _ => assert false,
+        }
+        assert stale_disabled
+        assert FakeControl.calls().len() == 1
+        assert FakeControl.calls()[0] == RecordedCall.ReadScreen
+
+        let normalized_same = InteractElement { ref_id: .None, selected: .None, disabled: .None, ..base_el }
+        FakeControl.configure(Platform.Ios, RawScreen {
+            size: .Some(ScreenSize { width: 393, height: 852 }),
+            app: .None,
+            elements: [normalized_same],
+            formatted: .None,
+        })
+        let eng_same = InteractEngine.new()
+        eng_same.restore_persisted(9, .Some(restored))
+        let tapped = eng_same.tap(Target.Ref { ref_id: "e0", seq: .Some(9) })?
+        assert tapped.point == Point { x: 194, y: 144 }
+        assert FakeControl.calls().len() == 2
+    }
+}
+
+test "interact engine long_tap resolves ref invalidates snapshot and enforces duration bounds" {
+    provide { FakeDevice } {
+        let el = mk_el("Item", .None, .Some("item_0"), "android.widget.Button", Frame { x: 100, y: 200, width: 300, height: 100 })
+        FakeControl.configure(Platform.Android, mk_raw([move el]))
+        let engine = InteractEngine.new()
+        let snap = engine.state()?
+        assert snap.seq == 1
+
+        let lt = engine.long_tap(Target.Ref { ref_id: "e0", seq: .Some(1) }, 750)?
+        assert lt.point == Point { x: 250, y: 250 }
+        assert lt.ref_id == .Some("e0")
+        assert engine.active_snapshot.is_none()
+        assert FakeControl.calls().contains(RecordedCall.LongTap { point: Point { x: 250, y: 250 }, duration_ms: 750 })
+
+        let bad_dur = false
+        try {
+            let _ = engine.long_tap(Target.Coords { point: Point { x: 10, y: 10 } }, 25)?
+        } catch {
+            InteractError.InvalidTarget { .. } => { bad_dur = true }
+            _ => assert false,
+        }
+        assert bad_dur
     }
 }

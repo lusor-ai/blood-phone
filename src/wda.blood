@@ -2,6 +2,7 @@ namespace phone_cli_blood
 
 priv const WDA_DEFAULT_TIMEOUT_MS: u64 = 20_000
 priv const WDA_MAX_RESPONSE_BYTES: u64 = 33_554_432
+priv const WDA_ALLOWLIST_ERROR_MARKER: str = "outside the Lusor endpoint allowlist"
 
 /// Validated plain HTTP loopback WebDriverAgent base URL (zero Blood TLS).
 @derive(Eq)
@@ -522,6 +523,17 @@ pub fn wda_tap(url: ParsedWdaUrl, point: Point) needs { std.sys.Net, std.sys.Pol
     let _ = wda_json_call(url, "POST", "/gestures/tap", .Some(w.finish()), WDA_DEFAULT_TIMEOUT_MS)?
 }
 
+/// Sends a long press via POST /gestures/longPress (never /wda/*), forwarding the clamped duration_ms.
+pub fn wda_long_tap(url: ParsedWdaUrl, point: Point, duration_ms: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TransportError } {
+    let clamped = std.num.clamp(duration_ms, MIN_LONG_TAP_MS, MAX_LONG_TAP_MS)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("rect", format_wda_rect(point.x, point.y, 0, 0))
+    w.field_u64("duration_ms", clamped.to_u64())
+    w.end_object()
+    let _ = wda_json_call(url, "POST", "/gestures/longPress", .Some(w.finish()), WDA_DEFAULT_TIMEOUT_MS)?
+}
+
 /// Sends a swipe via POST /gestures/swipe (never /wda/*).
 pub fn wda_swipe(url: ParsedWdaUrl, start: Point, end: Point, duration_ms: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TransportError } {
     let dx = if end.x >= start.x { end.x - start.x } else { start.x - end.x }
@@ -591,6 +603,68 @@ pub fn wda_launch(url: ParsedWdaUrl, bundle_id: str) needs { std.sys.Net, std.sy
     w.field_str("bundle_identifier", bundle_id)
     w.end_object()
     let _ = wda_json_call(url, "POST", "/inputs/launch", .Some(w.finish()), WDA_DEFAULT_TIMEOUT_MS)?
+}
+
+priv fn is_wda_http_url(target: str) -> bool {
+    let trimmed = target.trim()
+    let lower_prefix = if trimmed.len() >= 8 {
+        std.text.ascii_lower_str(trimmed[0..8].clone())
+    } else {
+        std.text.ascii_lower_str(trimmed)
+    }
+    lower_prefix.starts_with("http://") || lower_prefix.starts_with("https://")
+}
+
+priv fn is_wda_missing_open_url_route(status: u16, body: str) -> bool {
+    status == 404
+        || status == 405
+        || status == 501
+        || (status == 403 && body.contains(WDA_ALLOWLIST_ERROR_MARKER))
+}
+
+priv fn wda_error_detail(text: str) -> str {
+    let parsed_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(text)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    if parsed_opt is .Some(val) {
+        if val.get_view("error") is .Some(e) {
+            return e.as_str() ?? text.clone()
+        }
+        if val.get_view("message") is .Some(m) {
+            return m.as_str() ?? text.clone()
+        }
+    }
+    text.clone()
+}
+
+/// Opens an http:// or https:// URL via POST /inputs/open_url, falling back to stock POST /url
+/// only when /inputs/open_url returns a missing or unallowlisted route.
+pub fn wda_open_url(url: ParsedWdaUrl, target_url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TransportError } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("url", target_url)
+    w.end_object()
+    let payload = w.finish()
+
+    let primary = wda_http_request(url, "POST", "/inputs/open_url", .Some(payload.clone()), WDA_DEFAULT_TIMEOUT_MS)?
+    if primary.status >= 200 && primary.status < 300 {
+        return
+    }
+    let primary_text = std.text.from_utf8_lossy(primary.body.view_of())
+    if !is_wda_missing_open_url_route(primary.status, primary_text) {
+        let detail = wda_error_detail(primary_text)
+        fail TransportError { message: "WDA /inputs/open_url returned HTTP ${primary.status}: $detail" }
+    }
+
+    let fallback = wda_http_request(url, "POST", "/url", .Some(payload), WDA_DEFAULT_TIMEOUT_MS)?
+    if fallback.status >= 200 && fallback.status < 300 {
+        return
+    }
+    let fallback_text = std.text.from_utf8_lossy(fallback.body.view_of())
+    let detail = wda_error_detail(fallback_text)
+    fail TransportError { message: "WDA /url returned HTTP ${fallback.status}: $detail" }
 }
 
 priv fn parse_pt_round(raw: str) -> Option<i64> {
@@ -700,6 +774,11 @@ pub layer WdaTransport(move url: ParsedWdaUrl): DeviceTransport needs { std.sys.
     fn tap(point: Point) fails { TransportError } {
         wda_tap(url, point)?
     }
+    fn long_tap(point: Point, duration_ms: u32) fails { TransportError } {
+        wda_long_tap(url, point, duration_ms)?
+    }
+    fn check_untargeted_type() fails { TransportError } {
+    }
     fn type_text(text: str, clear: bool) fails { TransportError } {
         wda_type_text(url, text, clear)?
     }
@@ -738,6 +817,11 @@ pub layer WdaTransport(move url: ParsedWdaUrl): DeviceTransport needs { std.sys.
         if activity.is_some() {
             fail TransportError { message: "activity is not supported on iOS; pass only the bundle id" }
         }
-        wda_launch(url, app)?
+        let trimmed = app.trim()
+        if is_wda_http_url(trimmed) {
+            wda_open_url(url, trimmed)?
+        } else {
+            wda_launch(url, app)?
+        }
     }
 }

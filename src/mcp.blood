@@ -18,7 +18,7 @@ pub service McpExecutor {
 }
 
 /// Live McpExecutor layer delegating directly to the local ADB / loopback WDA CLI engine.
-pub layer LiveMcpExecutor: McpExecutor needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+pub layer LiveMcpExecutor: McpExecutor needs { std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     fn execute(global: GlobalOptions, cmd: CliCommand) -> CommandResult fails { CliError } {
         execute_device_command(global, cmd)?
     }
@@ -137,7 +137,8 @@ priv fn write_num_prop(mut w: std.json.Writer, name: str, description: str) {
 }
 
 priv fn write_device_target_props(mut w: std.json.Writer) {
-    write_str_prop(mut w, "device", "Optional Android serial, iOS 27+ UDID or device name, or loopback WDA URL.")
+    write_str_prop(mut w, "device", "Optional Android serial, iOS 27+ UDID or device name, vphone VM id, or loopback WDA URL.")
+    write_str_prop(mut w, "vphoneSock", "Optional local vphone 3.x or vphone-blood Unix domain socket path (vphone.sock).")
     write_str_prop(mut w, "wdaUrl", "Optional loopback iPhone WebDriverAgent http:// URL.")
     write_str_prop(mut w, "session", "Optional session name for cross-turn snapshot refs.")
 }
@@ -154,7 +155,7 @@ priv fn write_required_array(mut w: std.json.Writer, required: Vec<str>) {
     w.end_array()
 }
 
-/// Encodes the MCP `tools/list` result JSON exposing all 11 flat zero-LLM-key phone tools.
+/// Encodes the MCP `tools/list` result JSON exposing all 12 flat zero-LLM-key phone tools.
 pub fn encode_mcp_tools_list_result() -> str {
     let w = std.json.Writer.new()
     w.begin_object()
@@ -163,12 +164,13 @@ pub fn encode_mcp_tools_list_result() -> str {
 
     w.begin_object()
     w.field_str("name", "phone_devices")
-    w.field_str("description", "List connected local Android (adb), zero-Xcode iOS 27+ (native helper), and loopback iPhone (WDA) devices.")
+    w.field_str("description", "List connected local Android (adb), zero-Xcode iOS 27+ (native helper), local vphone.sock, and loopback iPhone (WDA) devices with formFactor and deviceOs metadata.")
     w.key("inputSchema")
     w.begin_object()
     w.field_str("type", "object")
     w.key("properties")
     w.begin_object()
+    write_str_prop(mut w, "vphoneSock", "Optional local vphone 3.x or vphone-blood Unix domain socket path to probe.")
     write_str_prop(mut w, "wdaUrl", "Optional loopback iPhone WebDriverAgent http:// URL to probe.")
     w.end_object()
     w.end_object()
@@ -176,12 +178,13 @@ pub fn encode_mcp_tools_list_result() -> str {
 
     w.begin_object()
     w.field_str("name", "phone_doctor")
-    w.field_str("description", "Check Blood runtime, local Android adb, zero-Xcode iOS 27+ helper, and loopback iPhone WDA readiness.")
+    w.field_str("description", "Check Blood runtime, local Android adb, zero-Xcode iOS 27+ helper, local vphone.sock, and loopback iPhone WDA readiness.")
     w.key("inputSchema")
     w.begin_object()
     w.field_str("type", "object")
     w.key("properties")
     w.begin_object()
+    write_str_prop(mut w, "vphoneSock", "Optional local vphone 3.x or vphone-blood Unix domain socket path to check.")
     write_str_prop(mut w, "wdaUrl", "Optional loopback iPhone WebDriverAgent http:// URL to check.")
     w.end_object()
     w.end_object()
@@ -232,6 +235,9 @@ pub fn encode_mcp_tools_list_result() -> str {
     write_str_prop(mut w, "desc", "Accessibility label / content description selector resolved live on screen.")
     write_str_prop(mut w, "res", "Resource ID / test identifier selector resolved live on screen.")
     write_int_prop(mut w, "index", "0-based match index when using text, desc, or res.")
+    write_bool_prop(mut w, "long", "Press and hold instead of a quick tap (default false).")
+    write_int_prop(mut w, "ms", "Hold duration in milliseconds for long tap (50..10000, implies long: true, default 600).")
+    write_int_prop(mut w, "durationMs", "Alias for ms: hold duration in milliseconds for long tap (50..10000).")
     write_device_target_props(mut w)
     w.end_object()
     w.end_object()
@@ -297,7 +303,7 @@ pub fn encode_mcp_tools_list_result() -> str {
 
     w.begin_object()
     w.field_str("name", "phone_press")
-    w.field_str("description", "Press a hardware or keyboard key (home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, power).")
+    w.field_str("description", "Press a mobile, TV, or Watch remote key (home, back, enter, backspace, tab, space, escape, up, down, left, right, dpad-center, menu, recent, search, volume-up, volume-down, mute, power, play-pause, media-play, media-pause, media-next, media-prev, rewind, fast-forward, channel-up, channel-down, captions, guide, info, stem-primary, stem-1, stem-2, stem-3, sleep, wakeup).")
     w.key("inputSchema")
     w.begin_object()
     w.field_str("type", "object")
@@ -333,6 +339,29 @@ pub fn encode_mcp_tools_list_result() -> str {
     w.field_str("type", "object")
     w.key("properties")
     w.begin_object()
+    write_device_target_props(mut w)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+
+    w.begin_object()
+    w.field_str("name", "phone_long_tap")
+    w.field_str("description", "Press and hold an element by generational ref (e0), coordinates (x, y), or 0-based selector (text, desc, res).")
+    w.key("inputSchema")
+    w.begin_object()
+    w.field_str("type", "object")
+    w.key("properties")
+    w.begin_object()
+    write_str_prop(mut w, "ref", "Snapshot element ref (for example e0 or s1:e0).")
+    write_int_prop(mut w, "seq", "Expected snapshot sequence number for stale-ref protection.")
+    write_int_prop(mut w, "x", "Non-negative X coordinate in device pixels/points.")
+    write_int_prop(mut w, "y", "Non-negative Y coordinate in device pixels/points.")
+    write_str_prop(mut w, "text", "Exact visible text selector resolved live on screen.")
+    write_str_prop(mut w, "desc", "Accessibility label / content description selector resolved live on screen.")
+    write_str_prop(mut w, "res", "Resource ID / test identifier selector resolved live on screen.")
+    write_int_prop(mut w, "index", "0-based match index when using text, desc, or res.")
+    write_int_prop(mut w, "ms", "Hold duration in milliseconds (50..10000, default 600).")
+    write_int_prop(mut w, "durationMs", "Alias for ms: hold duration in milliseconds (50..10000, default 600).")
     write_device_target_props(mut w)
     w.end_object()
     w.end_object()
@@ -607,6 +636,22 @@ priv fn parse_mcp_swipe_args(args: std.json.Value) -> SwipeSpec fails { McpParam
     fail param_err("Invalid params: phone_swipe requires direction or x1, y1, x2, y2")
 }
 
+priv fn parse_mcp_long_tap_duration(args: std.json.Value) -> Option<u32> fails { McpParamError } {
+    let ms_opt = opt_u64_param(args, "ms")?
+    let dur_opt = opt_u64_param(args, "durationMs")?
+    if ms_opt.is_some() && dur_opt.is_some() {
+        fail param_err("Invalid params: pass ms or durationMs, not both")
+    }
+    let raw_opt = if ms_opt.is_some() { ms_opt } else { dur_opt }
+    if raw_opt is .Some(n) {
+        if n < MIN_LONG_TAP_MS.to_u64() || n > MAX_LONG_TAP_MS.to_u64() {
+            fail param_err("Invalid params: duration must be between $MIN_LONG_TAP_MS and $MAX_LONG_TAP_MS ms")
+        }
+        return .Some(n.to_u32())
+    }
+    .None
+}
+
 /// Parses an MCP `tools/call` name and arguments object into `(GlobalOptions, CliCommand)`.
 pub fn parse_mcp_tool_call(
     tool_name: str,
@@ -619,6 +664,7 @@ pub fn parse_mcp_tool_call(
     let global = GlobalOptions {
         device: defaults.device.clone(),
         wda_url: defaults.wda_url.clone(),
+        vphone_sock: defaults.vphone_sock.clone(),
         session: defaults.session.clone(),
         format: defaults.format,
         json: false,
@@ -626,16 +672,27 @@ pub fn parse_mcp_tool_call(
 
     let arg_device = opt_nonempty_str_param(args, "device")?
     let arg_wda = opt_nonempty_str_param(args, "wdaUrl")?
-    if arg_device.is_some() && arg_wda.is_some() {
-        fail param_err("Invalid params: pass device or wdaUrl, not both")
+    let arg_vphone = opt_nonempty_str_param(args, "vphoneSock")?
+    let target_count: u64 = (if arg_device.is_some() { 1 } else { 0 })
+        + (if arg_wda.is_some() { 1 } else { 0 })
+        + (if arg_vphone.is_some() { 1 } else { 0 })
+    if target_count > 1 {
+        fail param_err("Invalid params: pass only one of device, wdaUrl, or vphoneSock")
     }
     if arg_device is .Some(d) {
         global.device = .Some(d)
         global.wda_url = .None
+        global.vphone_sock = .None
     }
     if arg_wda is .Some(u) {
         global.wda_url = .Some(u)
         global.device = .None
+        global.vphone_sock = .None
+    }
+    if arg_vphone is .Some(vs) {
+        global.vphone_sock = .Some(vs)
+        global.device = .None
+        global.wda_url = .None
     }
     if opt_nonempty_str_param(args, "session")? is .Some(s) {
         global.session = .Some(s)
@@ -664,7 +721,28 @@ pub fn parse_mcp_tool_call(
         global.format = .Some(OutputFormat.Markdown)
         CliCommand.Read { interactive }
     } else if tool_name == "phone_tap" {
-        CliCommand.Tap { spec: parse_mcp_tap_args(args)? }
+        let spec = parse_mcp_tap_args(args)?
+        let long_flag = opt_bool_param(args, "long")? ?? false
+        let dur_opt = parse_mcp_long_tap_duration(args)?
+        if long_flag || dur_opt.is_some() {
+            CliCommand.LongTap {
+                spec: LongTapSpec {
+                    target: spec.target,
+                    duration_ms: dur_opt ?? DEFAULT_LONG_TAP_MS,
+                },
+            }
+        } else {
+            CliCommand.Tap { spec }
+        }
+    } else if tool_name == "phone_long_tap" {
+        let spec = parse_mcp_tap_args(args)?
+        let dur_opt = parse_mcp_long_tap_duration(args)?
+        CliCommand.LongTap {
+            spec: LongTapSpec {
+                target: spec.target,
+                duration_ms: dur_opt ?? DEFAULT_LONG_TAP_MS,
+            },
+        }
     } else if tool_name == "phone_type" {
         CliCommand.Type { spec: parse_mcp_type_args(args)? }
     } else if tool_name == "phone_swipe" {
@@ -926,7 +1004,7 @@ priv fn write_mcp_line_flushed(mut writer: std.io.StdoutWriter, line: str) -> bo
 }
 
 /// Runs the newline-delimited JSON-RPC 2.0 MCP server over stdin/stdout until EOF.
-pub fn run_mcp_stdio(defaults: GlobalOptions) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+pub fn run_mcp_stdio(defaults: GlobalOptions) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     provide { LiveMcpExecutor } {
         let reader = std.io.StdinLineReader.new(std.io.Options.default())
         let writer = std.io.StdoutWriter.new()

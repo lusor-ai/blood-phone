@@ -1,6 +1,10 @@
 namespace phone_cli_blood
 
 priv const ADB_TIMEOUT_NS: u64 = 20_000_000_000
+priv const ADB_FOREGROUND_TIMEOUT_NS: u64 = 3_000_000_000
+priv const ADB_FOREGROUND_SOCKET_TIMEOUT_MS: u64 = 3_000
+/// Fixed `adb shell` command that reads the current resumed Android activity.
+pub const ANDROID_FOREGROUND_COMMAND: str = "dumpsys activity activities | grep -m1 -E 'topResumedActivity=|mResumedActivity:'"
 priv const MAX_URL_CHARS: u64 = 4096
 priv const KEYCODE_HOME: u32 = 3
 priv const KEYCODE_BACK: u32 = 4
@@ -436,10 +440,14 @@ priv fn has_android_shell_error(output: str) -> bool {
         || has_word_ascii(output, "Error")
 }
 
-/// Invokes adb with a fixed argument array (never shell string interpolation).
-priv fn adb_run_raw(serial: Option<str>, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { TransportError } {
+/// Invokes adb with a fixed argument array (never shell string interpolation) and an explicit timeout.
+priv fn adb_run_raw_with_timeout(
+    serial: Option<str>,
+    args: Vec<str>,
+    timeout_ns: u64,
+) -> std.sys.Output needs { std.sys.Process } fails { TransportError } {
     let cmd = std.sys.command("adb")
-    std.sys.timeout(mut cmd, ADB_TIMEOUT_NS)
+    std.sys.timeout(mut cmd, timeout_ns)
     if serial is .Some(s) {
         std.sys.arg(mut cmd, "-s")
         std.sys.arg(mut cmd, s)
@@ -458,11 +466,161 @@ priv fn adb_run_raw(serial: Option<str>, args: Vec<str>) -> std.sys.Output needs
     }
 }
 
+/// Invokes adb with a fixed argument array (never shell string interpolation).
+priv fn adb_run_raw(serial: Option<str>, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { TransportError } {
+    adb_run_raw_with_timeout(serial, args, ADB_TIMEOUT_NS)?
+}
+
+priv fn is_pkg_segment_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_'
+}
+
+priv fn is_activity_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '$'
+}
+
+priv fn parse_foreground_component(stdout: str, include_activity: bool) -> Option<str> {
+    let n = stdout.len()
+    let i: u64 = 0
+    while i + 3 < n {
+        if stdout.byte(i) != ' ' || stdout.byte(i + 1) != 'u' {
+            i += 1
+            continue
+        }
+        let j = i + 2
+        let digits_start = j
+        while j < n && std.text.is_ascii_digit(stdout.byte(j)) {
+            j += 1
+        }
+        if j == digits_start || j >= n || stdout.byte(j) != ' ' {
+            i += 1
+            continue
+        }
+        j += 1
+        let pkg_start = j
+        while j < n && is_pkg_segment_byte(stdout.byte(j)) {
+            j += 1
+        }
+        if j == pkg_start {
+            i += 1
+            continue
+        }
+        let dots: u64 = 0
+        let pkg_ok = true
+        while j < n && stdout.byte(j) == '.' {
+            j += 1
+            let next_seg_start = j
+            while j < n && is_pkg_segment_byte(stdout.byte(j)) {
+                j += 1
+            }
+            if j == next_seg_start {
+                pkg_ok = false
+                break
+            }
+            dots += 1
+        }
+        if !pkg_ok || dots == 0 || j >= n || stdout.byte(j) != '/' {
+            i += 1
+            continue
+        }
+        let slash_pos = j
+        if !include_activity {
+            return .Some(stdout[pkg_start..slash_pos].clone())
+        }
+        j += 1
+        let act_start = j
+        while j < n && is_activity_byte(stdout.byte(j)) {
+            j += 1
+        }
+        if j > act_start {
+            return .Some(stdout[pkg_start..j].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Parses the foreground Android package name from `dumpsys activity activities` output.
+pub fn parse_foreground_package(stdout: str) -> Option<str> {
+    parse_foreground_component(stdout, false)
+}
+
+/// Parses the foreground Android `<package>/<activity>` component from `dumpsys activity activities` output.
+pub fn parse_foreground_activity(stdout: str) -> Option<str> {
+    parse_foreground_component(stdout, true)
+}
+
+/// Returns `true` when the foreground Android `package` or `activity` indicates an active runtime permission prompt.
+pub fn is_android_permission_prompt(package: str, activity: Option<str>) -> bool {
+    let pkg = std.text.ascii_lower_str(package.trim())
+    if pkg == "com.google.android.permissioncontroller"
+        || pkg == "com.android.permissioncontroller"
+        || pkg == "com.google.android.packageinstaller"
+        || pkg == "com.android.packageinstaller"
+    {
+        return true
+    }
+    if activity is .Some(act) {
+        if std.text.ascii_lower_str(act).contains("grantpermissions") {
+            return true
+        }
+    }
+    false
+}
+
+/// Formats the refusal message returned when bare untargeted typing hits an Android permission prompt.
+pub fn android_permission_prompt_type_error(package: str) -> str {
+    "type refused: an Android permission prompt ($package) is in front; run `blood-phone snapshot` and tap a choice explicitly with `--ref`, or use targeted `blood-phone type --ref <eN> <text>`"
+}
+
+priv fn parse_foreground_app_stdout(stdout: str) -> Option<(str, Option<str>)> {
+    let .Some(pkg) = parse_foreground_package(stdout) else {
+        return .None
+    }
+    let act = parse_foreground_activity(stdout)
+    .Some((pkg, act))
+}
+
+/// Reads the current foreground Android package and activity with a 3-second timeout, failing open on errors.
+pub fn adb_foreground_app(serial: str) -> Option<(str, Option<str>)> needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    let sock_out: Option<str> = try {
+        try_adb_socket_shell_raw_timeout(serial, ANDROID_FOREGROUND_COMMAND, ADB_FOREGROUND_SOCKET_TIMEOUT_MS)?
+    } catch {
+        TransportError { .. } => .None,
+    }
+    if sock_out is .Some(stdout) {
+        return parse_foreground_app_stdout(stdout)
+    }
+    let args: Vec<str> = []
+    args.push("shell")
+    args.push(ANDROID_FOREGROUND_COMMAND.clone())
+    let out = adb_run_raw_with_timeout(.Some(serial.clone()), args, ADB_FOREGROUND_TIMEOUT_NS) catch {
+        TransportError { .. } => return .None,
+    }
+    if !exit_is_ok(out.status) {
+        return .None
+    }
+    parse_foreground_app_stdout(out.stdout)
+}
+
+/// Refuses bare untargeted typing when an Android permission prompt is in the foreground (fail-open otherwise).
+pub fn adb_guard_untargeted_type(serial: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    let .Some((pkg, act)) = adb_foreground_app(serial) else {
+        return
+    }
+    if is_android_permission_prompt(pkg, act) {
+        fail TransportError { message: android_permission_prompt_type_error(pkg) }
+    }
+}
+
 priv fn adb_run_shell_checked(
     serial: str,
     shell_args: Vec<str>,
     label: str,
-) -> str needs { std.sys.Process } fails { TransportError } {
+) -> str needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    if try_adb_socket_shell_checked(serial, shell_args, label)? is .Some(stdout) {
+        return stdout
+    }
     let args: Vec<str> = Vec.with_capacity(shell_args.len() + 1)
     args.push("shell")
     for a in shell_args {
@@ -477,8 +635,15 @@ priv fn adb_run_shell_checked(
     out.stdout
 }
 
-/// Lists all local Android devices reported by adb devices -l.
-pub fn adb_list_devices() -> Vec<AdbDevice> needs { std.sys.Process } fails { TransportError } {
+/// Lists all local Android devices and reports whether native ADB TCP socket or adb binary fallback was used.
+pub fn adb_list_devices_with_mode() -> (Vec<AdbDevice>, AdbTransportMode) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    if try_adb_socket_list_devices()? is .Some((devs, ep)) {
+        return (devs, AdbTransportMode.NativeSocket { endpoint: ep })
+    }
+    let fallback_reason = match current_adb_socket_addr() {
+        .Ok((_, ep)) => "ADB daemon unreachable at $ep; using adb binary",
+        .Err(why) => why,
+    }
     let args: Vec<str> = []
     args.push("devices")
     args.push("-l")
@@ -487,11 +652,25 @@ pub fn adb_list_devices() -> Vec<AdbDevice> needs { std.sys.Process } fails { Tr
         let detail = first_diag_line(out.stdout, out.stderr, out.status)
         fail TransportError { message: "adb devices -l failed: $detail" }
     }
-    parse_adb_devices(out.stdout)
+    (parse_adb_devices(out.stdout), AdbTransportMode.BinaryFallback { reason: fallback_reason })
 }
 
-/// Reads display size via adb shell wm size.
-pub fn adb_wm_size(serial: str) -> Option<ScreenSize> needs { std.sys.Process } {
+/// Lists all local Android devices reported by the ADB daemon (native TCP socket with adb binary fallback).
+pub fn adb_list_devices() -> Vec<AdbDevice> needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    let (devs, _) = adb_list_devices_with_mode()?
+    devs
+}
+
+/// Reads display size via native ADB socket `shell:wm size` with adb binary fallback.
+pub fn adb_wm_size(serial: str) -> Option<ScreenSize> needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    let sock_out: Option<str> = try {
+        try_adb_socket_shell_raw(serial, "wm size")?
+    } catch {
+        TransportError { .. } => .None,
+    }
+    if sock_out is .Some(stdout) {
+        return parse_wm_size(stdout)
+    }
     let args: Vec<str> = []
     args.push("shell")
     args.push("wm")
@@ -503,21 +682,39 @@ pub fn adb_wm_size(serial: str) -> Option<ScreenSize> needs { std.sys.Process } 
     parse_wm_size(out.stdout)
 }
 
-/// Dumps raw Android accessibility XML via uiautomator dump.
-pub fn adb_dump_ui_xml(serial: str) -> str needs { std.sys.Process } fails { TransportError } {
-    let direct_args: Vec<str> = []
-    direct_args.push("exec-out")
-    direct_args.push("uiautomator")
-    direct_args.push("dump")
-    direct_args.push("/dev/tty")
-    let direct = adb_run_raw(.Some(serial.clone()), direct_args)?
-    let start_opt: Option<u64> = try { .Some(direct.stdout.find("<")?) } catch { NotFound { .. } => .None }
-    let end_opt: Option<u64> = try { .Some(direct.stdout.rfind("</hierarchy>")?) } catch { NotFound { .. } => .None }
+priv fn extract_xml_hierarchy(raw: str) -> Option<str> {
+    let start_opt: Option<u64> = try { .Some(raw.find("<")?) } catch { NotFound { .. } => .None }
+    let end_opt: Option<u64> = try { .Some(raw.rfind("</hierarchy>")?) } catch { NotFound { .. } => .None }
     if start_opt is .Some(s) {
         if end_opt is .Some(e) {
             if s < e {
-                return direct.stdout[s..e + 12].clone()
+                return .Some(raw[s..e + 12].clone())
             }
+        }
+    }
+    .None
+}
+
+/// Dumps raw Android accessibility XML via uiautomator dump (native ADB socket with binary fallback).
+pub fn adb_dump_ui_xml(serial: str) -> str needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    let used_socket = false
+    if try_adb_socket_exec(serial, "uiautomator dump /dev/tty")? is .Some(raw_bytes) {
+        used_socket = true
+        let text = std.text.from_utf8_lossy(raw_bytes.view_of())
+        if extract_xml_hierarchy(text) is .Some(xml) {
+            return xml
+        }
+    }
+
+    if !used_socket {
+        let direct_args: Vec<str> = []
+        direct_args.push("exec-out")
+        direct_args.push("uiautomator")
+        direct_args.push("dump")
+        direct_args.push("/dev/tty")
+        let direct = adb_run_raw(.Some(serial.clone()), direct_args)?
+        if extract_xml_hierarchy(direct.stdout) is .Some(xml) {
+            return xml
         }
     }
 
@@ -536,29 +733,55 @@ pub fn adb_dump_ui_xml(serial: str) -> str needs { std.sys.Process } fails { Tra
 
     let _ = adb_run_shell_checked(serial, dump_args, "shell uiautomator dump") catch {
         TransportError { message } => {
-            let _ = try { adb_run_raw(.Some(serial.clone()), rm_args)? } catch { TransportError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+            let cleaned_sock = try {
+                try_adb_socket_shell_raw(serial, "rm -f $dump_path")?.is_some()
+            } catch {
+                TransportError { .. } => false,
+            }
+            if !cleaned_sock {
+                let _ = try { adb_run_raw(.Some(serial.clone()), rm_args)? } catch { TransportError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+            }
             fail TransportError { message }
         }
     }
 
-    let cat_args: Vec<str> = []
-    cat_args.push("exec-out")
-    cat_args.push("cat")
-    cat_args.push(dump_path.clone())
-    let cat_out = try adb_run_raw(.Some(serial.clone()), cat_args)
-    let _ = try { adb_run_raw(.Some(serial.clone()), rm_args)? } catch { TransportError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
-    let out = match cat_out {
+    let cat_sock: Result<Option<Vec<u8>>, TransportError> = try try_adb_socket_exec(serial, "cat $dump_path")
+    let xml_res: Result<str, TransportError> = match cat_sock {
+        .Ok(.Some(bytes)) => .Ok(std.text.from_utf8_lossy(bytes.view_of())),
+        .Err(e) => .Err(e),
+        .Ok(.None) => {
+            let cat_args: Vec<str> = []
+            cat_args.push("exec-out")
+            cat_args.push("cat")
+            cat_args.push(dump_path.clone())
+            match try adb_run_raw(.Some(serial.clone()), cat_args) {
+                .Ok(o) => .Ok(o.stdout),
+                .Err(e) => .Err(e),
+            }
+        }
+    }
+
+    let cleaned_sock = try {
+        try_adb_socket_shell_raw(serial, "rm -f $dump_path")?.is_some()
+    } catch {
+        TransportError { .. } => false,
+    }
+    if !cleaned_sock {
+        let _ = try { adb_run_raw(.Some(serial.clone()), rm_args)? } catch { TransportError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+    }
+
+    let stdout = match xml_res {
         .Ok(v) => v,
         .Err(e) => fail e,
     }
-    if !out.stdout.contains("<hierarchy") {
+    if !stdout.contains("<hierarchy") {
         fail TransportError { message: "uiautomator dump returned no hierarchy" }
     }
-    out.stdout
+    stdout
 }
 
 /// Captures, parses, and formats the Android UI tree.
-pub fn adb_capture_ui(serial: str) -> AndroidUiCapture needs { std.sys.Process } fails { TransportError } {
+pub fn adb_capture_ui(serial: str) -> AndroidUiCapture needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let xml = adb_dump_ui_xml(serial)?
     let physical = adb_wm_size(serial)
     let rotation = uiautomator_rotation(xml)
@@ -585,7 +808,7 @@ pub fn adb_capture_ui(serial: str) -> AndroidUiCapture needs { std.sys.Process }
 }
 
 /// Dispatches adb shell input tap x y.
-pub fn adb_tap(serial: str, point: Point) needs { std.sys.Process } fails { TransportError } {
+pub fn adb_tap(serial: str, point: Point) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let args: Vec<str> = []
     args.push("input")
     args.push("tap")
@@ -595,7 +818,7 @@ pub fn adb_tap(serial: str, point: Point) needs { std.sys.Process } fails { Tran
 }
 
 /// Dispatches adb shell input swipe x1 y1 x2 y2 duration_ms.
-pub fn adb_swipe(serial: str, start: Point, end: Point, duration_ms: u32) needs { std.sys.Process } fails { TransportError } {
+pub fn adb_swipe(serial: str, start: Point, end: Point, duration_ms: u32) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let ms = std.num.clamp(duration_ms, 1u32, 60_000u32)
     let args: Vec<str> = []
     args.push("input")
@@ -609,7 +832,7 @@ pub fn adb_swipe(serial: str, start: Point, end: Point, duration_ms: u32) needs 
 }
 
 /// Dispatches adb shell input keyevent code.
-pub fn adb_keyevent(serial: str, keycode: u32) needs { std.sys.Process } fails { TransportError } {
+pub fn adb_keyevent(serial: str, keycode: u32) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let args: Vec<str> = []
     args.push("input")
     args.push("keyevent")
@@ -618,7 +841,7 @@ pub fn adb_keyevent(serial: str, keycode: u32) needs { std.sys.Process } fails {
 }
 
 /// Clears the currently focused Android text field.
-pub fn adb_clear_focused(serial: str) needs { std.sys.Process } fails { TransportError } {
+pub fn adb_clear_focused(serial: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let combo: Vec<str> = []
     combo.push("input")
     combo.push("keycombination")
@@ -656,8 +879,8 @@ pub fn validate_adb_text(text: str) fails { TransportError } {
     }
 }
 
-/// Types text into the focused Android field using fixed-argv adb commands.
-pub fn adb_type_text(serial: str, text: str) needs { std.sys.Process } fails { TransportError } {
+/// Types text into the focused Android field using native ADB socket with fixed-argv adb fallback.
+pub fn adb_type_text(serial: str, text: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     validate_adb_text(text)?
     let lines = text.split("\n")
     let idx: u64 = 0
@@ -751,13 +974,21 @@ pub fn adb_open_url_shell_args(url: str) -> Vec<str> fails { TransportError } {
 }
 
 /// Opens a URL on Android via adb shell am start -a android.intent.action.VIEW -d <url>.
-pub fn adb_open_url(serial: str, url: str) needs { std.sys.Process } fails { TransportError } {
+pub fn adb_open_url(serial: str, url: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let args = adb_open_url_shell_args(url)?
     let _ = adb_run_shell_checked(serial, args, "shell am start -a VIEW")?
 }
 
-/// Captures a raw PNG screenshot from Android via adb exec-out screencap -p redirected to a temp file.
-pub fn adb_screenshot(serial: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { TransportError } {
+/// Captures a raw PNG screenshot from Android via native ADB socket `exec:screencap -p` (zero temp file)
+/// with automatic fallback to `adb exec-out screencap -p` when the ADB daemon is unreachable.
+pub fn adb_screenshot(serial: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { TransportError } {
+    if try_adb_socket_exec(serial, "screencap -p")? is .Some(bytes) {
+        let view = bytes.view_of()
+        if !is_valid_png(view) {
+            fail TransportError { message: "adb screencap returned non-PNG output (${view.len()} bytes)" }
+        }
+        return bytes
+    }
     let tmp_dir = std.sys.temp_dir()
     let pid = std.sys.Process.pid()
     let ts = std.sys.Clock.now()
@@ -810,7 +1041,7 @@ pub fn adb_screenshot(serial: str) -> Vec<u8> needs { std.sys.Process, std.sys.F
 }
 
 /// Launches an Android application via am start or monkey fallback.
-pub fn adb_open_app(serial: str, app: str, activity: Option<str>) needs { std.sys.Process } fails { TransportError } {
+pub fn adb_open_app(serial: str, app: str, activity: Option<str>) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     if !validate_package_name(app) {
         fail TransportError { message: "'$app' is not a valid Android package id" }
     }
@@ -829,23 +1060,30 @@ pub fn adb_open_app(serial: str, app: str, activity: Option<str>) needs { std.sy
         return
     }
 
-    let res_args: Vec<str> = []
-    res_args.push("shell")
-    res_args.push("cmd")
-    res_args.push("package")
-    res_args.push("resolve-activity")
-    res_args.push("--brief")
-    res_args.push("-a")
-    res_args.push("android.intent.action.MAIN")
-    res_args.push("-c")
-    res_args.push("android.intent.category.LAUNCHER")
-    res_args.push(app.clone())
     let resolved_opt: Option<str> = try {
-        let out = adb_run_raw(.Some(serial.clone()), res_args)?
-        if exit_is_ok(out.status) {
-            parse_resolved_launcher_activity(out.stdout, app)
+        if try_adb_socket_shell_raw(
+            serial,
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $app",
+        )? is .Some(sock_out) {
+            parse_resolved_launcher_activity(sock_out, app)
         } else {
-            .None
+            let res_args: Vec<str> = []
+            res_args.push("shell")
+            res_args.push("cmd")
+            res_args.push("package")
+            res_args.push("resolve-activity")
+            res_args.push("--brief")
+            res_args.push("-a")
+            res_args.push("android.intent.action.MAIN")
+            res_args.push("-c")
+            res_args.push("android.intent.category.LAUNCHER")
+            res_args.push(app.clone())
+            let out = adb_run_raw(.Some(serial.clone()), res_args)?
+            if exit_is_ok(out.status) {
+                parse_resolved_launcher_activity(out.stdout, app)
+            } else {
+                .None
+            }
         }
     } catch {
         TransportError { .. } => .None,
@@ -884,8 +1122,8 @@ pub fn adb_open_app(serial: str, app: str, activity: Option<str>) needs { std.sy
     let _ = adb_run_shell_checked(serial, monkey_args, "shell monkey")?
 }
 
-/// Blood effect layer binding DeviceTransport to a local Android device over fixed-argv adb.
-pub layer AdbTransport(move serial: str): DeviceTransport needs { std.sys.Process } {
+/// Blood effect layer binding DeviceTransport to a local Android device over native ADB socket with binary fallback.
+pub layer AdbTransport(move serial: str): DeviceTransport needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
     fn platform() -> Platform {
         Platform.Android
     }
@@ -904,6 +1142,13 @@ pub layer AdbTransport(move serial: str): DeviceTransport needs { std.sys.Proces
     }
     fn tap(point: Point) fails { TransportError } {
         adb_tap(serial, point)?
+    }
+    fn long_tap(point: Point, duration_ms: u32) fails { TransportError } {
+        let clamped = std.num.clamp(duration_ms, MIN_LONG_TAP_MS, MAX_LONG_TAP_MS)
+        adb_swipe(serial, point, point, clamped)?
+    }
+    fn check_untargeted_type() fails { TransportError } {
+        adb_guard_untargeted_type(serial)?
     }
     fn type_text(text: str, clear: bool) fails { TransportError } {
         validate_adb_text(text)?

@@ -26,15 +26,15 @@ test "ios_native filters devices json strictly to platform ios and driver native
 }
 
 test "ios_native parses doctor ios json and selects ios.native check" {
-    let warn_json = "{\"ok\":false,\"version\":\"0.6.0\",\"ready\":{\"android\":false,\"ios\":false,\"cloud\":false},\"summary\":\"No ready phone\",\"checks\":[{\"id\":\"ios.native\",\"status\":\"warn\",\"detail\":\"usbmuxd not reachable\",\"fix\":\"Start usbmuxd\"},{\"id\":\"ios.wda\",\"status\":\"ok\",\"detail\":\"WDA ready\"}]}"
+    let warn_json = "{\"ok\":false,\"version\":\"0.7.0\",\"ready\":{\"android\":false,\"ios\":false,\"cloud\":false},\"summary\":\"No ready phone\",\"checks\":[{\"id\":\"ios.native\",\"status\":\"warn\",\"detail\":\"usbmuxd not reachable\",\"fix\":\"Start usbmuxd\"},{\"id\":\"ios.wda\",\"status\":\"ok\",\"detail\":\"WDA ready\"}]}"
     let doc_warn = parse_ios_native_doctor_json(warn_json)?
     assert !doc_warn.ok
     assert doc_warn.status == "warn"
     assert doc_warn.detail == "usbmuxd not reachable"
     assert doc_warn.fix == .Some("Start usbmuxd")
-    assert doc_warn.helper_version == .Some("0.6.0")
+    assert doc_warn.helper_version == .Some("0.7.0")
 
-    let ok_json = "{\"ok\":true,\"version\":\"0.6.0\",\"ready\":{\"ios\":true},\"checks\":[{\"id\":\"ios.native\",\"status\":\"ok\",\"detail\":\"1 iOS 27+ device ready\"}]}"
+    let ok_json = "{\"ok\":true,\"version\":\"0.7.0\",\"ready\":{\"ios\":true},\"checks\":[{\"id\":\"ios.native\",\"status\":\"ok\",\"detail\":\"1 iOS 27+ device ready\"}]}"
     let doc_ok = parse_ios_native_doctor_json(ok_json)?
     assert doc_ok.ok
     assert doc_ok.status == "ok"
@@ -239,6 +239,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
         [and_unauth.clone()],
         .Some("/usr/local/bin/phone"),
         [ios_ready.clone(), ios_old.clone()],
+        [],
         .None,
         .None,
         .None,
@@ -249,6 +250,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
         [and_ok.clone()],
         .Some("/usr/local/bin/phone"),
         [ios_old.clone()],
+        [],
         .None,
         .None,
         .None,
@@ -259,6 +261,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
         [],
         .Some("/usr/local/bin/phone"),
         [ios_old.clone()],
+        [],
         .Some(wda.clone()),
         .Some("00008120-000102030405001E"),
         .None,
@@ -269,6 +272,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
         [],
         .Some("/usr/local/bin/phone"),
         [ios_ready.clone()],
+        [],
         .Some(wda.clone()),
         .Some("00008130001a2b3c4d5e001e"),
         .None,
@@ -281,6 +285,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
             [and_ok.clone()],
             .Some("/usr/local/bin/phone"),
             [ios_ready],
+            [],
             .None,
             .None,
             .None,
@@ -298,6 +303,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
             [and_unauth],
             .Some("/usr/local/bin/phone"),
             [ios_old],
+            [],
             .None,
             .None,
             .None,
@@ -314,6 +320,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
         [and_ok],
         .None,
         [],
+        [],
         .None,
         .None,
         .Some(stale_err.clone()),
@@ -323,6 +330,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
     let pick_wda_with_stale_helper = select_default_resolved_device(
         [],
         .None,
+        [],
         [],
         .Some(wda.clone()),
         .None,
@@ -335,6 +343,7 @@ test "smart default device selection handles mixed ready and non-ready Android i
         let _ = select_default_resolved_device(
             [],
             .None,
+            [],
             [],
             .None,
             .None,
@@ -355,11 +364,11 @@ test "session resume validates native iOS UDID case-insensitively and rejects WD
         device: "00008130-001A2B3C4D5E001E",
         wda_url: .None,
     }
-    validate_resume_target(native_sess, .Some("00008130001a2b3c4d5e001e"), .None)?
+    validate_resume_target(native_sess, .Some("00008130001a2b3c4d5e001e"), .None, .None)?
 
     let wda_mismatch = false
     try {
-        validate_resume_target(native_sess, .None, .Some("http://127.0.0.1:8100"))?
+        validate_resume_target(native_sess, .None, .Some("http://127.0.0.1:8100"), .None)?
     } catch {
         SessionError { code, exit_code, .. } => {
             wda_mismatch = code == "device_mismatch" && exit_code == 2
@@ -369,7 +378,7 @@ test "session resume validates native iOS UDID case-insensitively and rejects WD
 
     let other_udid = false
     try {
-        validate_resume_target(native_sess, .Some("00008120-000102030405001E"), .None)?
+        validate_resume_target(native_sess, .Some("00008120-000102030405001E"), .None, .None)?
     } catch {
         SessionError { code, exit_code, .. } => {
             other_udid = code == "device_mismatch" && exit_code == 2

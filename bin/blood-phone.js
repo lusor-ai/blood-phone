@@ -7,8 +7,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const pkg = require("../package.json");
-const VERSION = process.env.BLOOD_PHONE_VERSION || pkg.version || "0.2.0";
+const DEFAULT_BINARY_VERSION = "0.3.0";
+const VERSION = process.env.BLOOD_PHONE_VERSION || DEFAULT_BINARY_VERSION;
 const REPO_BASE =
   process.env.BLOOD_PHONE_BASE_URL ||
   "https://github.com/lusor-ai/blood-phone/releases";
@@ -19,7 +19,7 @@ const RAW_HELPER_VERSION =
 const RAW_HELPER_BASE =
   process.env.PHONE_CLI_HELPER_BASE_URL &&
   process.env.PHONE_CLI_HELPER_BASE_URL.trim();
-const HELPER_VERSION = RAW_HELPER_VERSION || "0.6.0";
+const HELPER_VERSION = RAW_HELPER_VERSION || "0.7.0";
 const HELPER_BASE =
   RAW_HELPER_BASE || "https://github.com/lusor-ai/phone-cli/releases";
 const HAS_CUSTOM_HELPER_OVERRIDE = Boolean(RAW_HELPER_VERSION || RAW_HELPER_BASE);

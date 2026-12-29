@@ -301,6 +301,12 @@ pub fn build_ios_native_tap_args(udid: str, point: Point) -> Vec<str> {
     ["tap", "${point.x}", "${point.y}", "--device", udid.clone(), "--json"]
 }
 
+/// Builds fixed-argv arguments for `<helper> long-tap <x> <y> --ms <ms> --device <udid> --json`.
+pub fn build_ios_native_long_tap_args(udid: str, point: Point, duration_ms: u32) -> Vec<str> {
+    let ms = std.num.clamp(duration_ms, MIN_LONG_TAP_MS, MAX_LONG_TAP_MS)
+    ["long-tap", "${point.x}", "${point.y}", "--ms", "$ms", "--device", udid.clone(), "--json"]
+}
+
 /// Builds fixed-argv arguments for `<helper> type [--clear] [--submit] --device <udid> --json -- <text>`.
 /// Global flags and type options precede `--` so leading-dash text is parsed verbatim.
 pub fn build_ios_native_type_args(udid: str, text: str, opts: IosTypeOptions) -> Vec<str> {
@@ -739,6 +745,12 @@ pub fn ios_native_tap(helper_bin: str, udid: str, point: Point) needs { std.sys.
     parse_ios_native_action_json(stdout, "tap")?
 }
 
+/// Long-taps a screen coordinate on a native iOS 27+ device.
+pub fn ios_native_long_tap(helper_bin: str, udid: str, point: Point, duration_ms: u32) needs { std.sys.Process } fails { TransportError } {
+    let stdout = ios_native_run_checked(helper_bin, build_ios_native_long_tap_args(udid, point, duration_ms), "long-tap")?
+    parse_ios_native_action_json(stdout, "long-tap")?
+}
+
 /// Types text into the focused field on a native iOS 27+ device.
 pub fn ios_native_type_text(
     helper_bin: str,
@@ -812,6 +824,11 @@ pub layer IosNativeTransport(
     }
     fn tap(point: Point) fails { TransportError } {
         ios_native_tap(helper_bin, udid, point)?
+    }
+    fn long_tap(point: Point, duration_ms: u32) fails { TransportError } {
+        ios_native_long_tap(helper_bin, udid, point, duration_ms)?
+    }
+    fn check_untargeted_type() fails { TransportError } {
     }
     fn type_text(text: str, clear: bool) fails { TransportError } {
         ios_native_type_text(helper_bin, udid, text, IosTypeOptions { clear, submit: false })?

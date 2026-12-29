@@ -14,6 +14,7 @@ pub struct PersistedSession {
     pub platform: Platform,
     pub device: str,
     pub wda_url: Option<str> = .None,
+    pub vphone_sock: Option<str> = .None,
     pub seq: u64 = 0,
     pub snapshot: Option<SnapshotScreen> = .None,
     pub stopped: bool = false,
@@ -331,20 +332,77 @@ priv fn session_is_ios_wda(saved: PersistedSession) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-/// Validates that any explicit --device or --wda-url passed with an existing --id matches the saved session.
-/// Fails closed (exit 2) on any conflicting flag or platform mismatch.
+/// Validates that any explicit --device, --wda-url, or --vphone-sock passed with an existing --id matches the saved session.
+/// Fails closed (exit 2) on any conflicting flag or platform/socket mismatch.
 pub fn validate_resume_target(
     saved: PersistedSession,
     explicit_device: Option<str>,
     explicit_wda_url: Option<str>,
+    explicit_vphone_sock: Option<str>,
 ) fails { SessionError } {
-    if explicit_device.is_some() && explicit_wda_url.is_some() {
+    let target_flags: u64 = (if explicit_device.is_some() { 1 } else { 0 })
+        + (if explicit_wda_url.is_some() { 1 } else { 0 })
+        + (if explicit_vphone_sock.is_some() { 1 } else { 0 })
+    if target_flags > 1 {
         fail SessionError {
             code: "bad_request",
-            message: "pass --wda-url or --device, not both",
+            message: "pass only one of --device, --wda-url, or --vphone-sock",
             exit_code: 2,
         }
     }
+
+    if saved.vphone_sock is .Some(saved_sock) {
+        let saved_norm = std.path.normalize(saved_sock)
+        if explicit_wda_url is .Some(raw_wda) {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to vphone socket \"$saved_norm\", not --wda-url \"$raw_wda\"; nothing was sent",
+                exit_code: 2,
+            }
+        }
+        if explicit_vphone_sock is .Some(raw_vs) {
+            let norm_vs = std.path.normalize(raw_vs.trim())
+            if norm_vs != saved_norm {
+                fail SessionError {
+                    code: "device_mismatch",
+                    message: "session \"${saved.id}\" is bound to vphone socket \"$saved_norm\", not \"$norm_vs\"; nothing was sent",
+                    exit_code: 2,
+                }
+            }
+        }
+        if explicit_device is .Some(raw_dev) {
+            let dev = raw_dev.trim()
+            let dev_norm = std.path.normalize(dev)
+            let matches_prefixed = if dev.starts_with("vphone:") {
+                let tail_s = dev[7..dev.len()].clone()
+                std.path.normalize(tail_s) == saved_norm
+            } else {
+                false
+            }
+            let matches_sock = dev_norm == saved_norm || matches_prefixed
+            let matches_id = dev == saved.device
+                || std.text.ascii_lower_str(dev) == std.text.ascii_lower_str(saved.device)
+                || (saved.device.starts_with("vphone:") && dev == saved.device[7..saved.device.len()])
+            if !matches_sock && !matches_id {
+                fail SessionError {
+                    code: "device_mismatch",
+                    message: "session \"${saved.id}\" is bound to vphone device \"${saved.device}\" ($saved_norm), not \"$dev\"; nothing was sent",
+                    exit_code: 2,
+                }
+            }
+        }
+        return
+    }
+
+    if explicit_vphone_sock is .Some(raw_vs) {
+        let norm_vs = std.path.normalize(raw_vs.trim())
+        fail SessionError {
+            code: "device_mismatch",
+            message: "session \"${saved.id}\" is bound to ${saved.platform.as_str()} device \"${saved.device}\", not --vphone-sock \"$norm_vs\"; nothing was sent",
+            exit_code: 2,
+        }
+    }
+
     let saved_is_wda = session_is_ios_wda(saved)
     if explicit_wda_url is .Some(raw_wda) {
         let parsed = parse_loopback_wda_url(raw_wda) catch {
@@ -406,6 +464,96 @@ pub fn validate_resume_target(
                 message: "session \"${saved.id}\" is bound to native iOS device \"${saved.device}\", not \"$dev\"; nothing was sent",
                 exit_code: 2,
             }
+        }
+    }
+}
+
+/// Verifies under the session lock that an already resolved target matches the persisted session binding.
+pub fn verify_resolved_session_binding(
+    saved: PersistedSession,
+    resolved_platform: Platform,
+    resolved_device: str,
+    resolved_wda_url: Option<str>,
+    resolved_vphone_sock: Option<str>,
+) fails { SessionError } {
+    if saved.vphone_sock is .Some(saved_sock) {
+        let saved_norm = std.path.normalize(saved_sock)
+        let .Some(res_sock) = resolved_vphone_sock else {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to vphone socket \"$saved_norm\", not ${resolved_platform.as_str()} device \"$resolved_device\"; nothing was sent",
+                exit_code: 2,
+            }
+        }
+        let res_norm = std.path.normalize(res_sock)
+        if res_norm != saved_norm {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to vphone socket \"$saved_norm\", not \"$res_norm\"; nothing was sent",
+                exit_code: 2,
+            }
+        }
+        return
+    }
+
+    if resolved_vphone_sock is .Some(res_sock) {
+        let res_norm = std.path.normalize(res_sock)
+        fail SessionError {
+            code: "device_mismatch",
+            message: "session \"${saved.id}\" is bound to ${saved.platform.as_str()} device \"${saved.device}\", not vphone socket \"$res_norm\"; nothing was sent",
+            exit_code: 2,
+        }
+    }
+
+    let saved_is_wda = session_is_ios_wda(saved)
+    if saved_is_wda {
+        let saved_wda = saved.wda_url ?? saved.device
+        let .Some(res_wda) = resolved_wda_url else {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to iOS WDA \"$saved_wda\", not ${resolved_platform.as_str()} device \"$resolved_device\"; nothing was sent",
+                exit_code: 2,
+            }
+        }
+        if res_wda != saved_wda {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to iOS WDA \"$saved_wda\", not \"$res_wda\"; nothing was sent",
+                exit_code: 2,
+            }
+        }
+        return
+    }
+
+    if resolved_wda_url is .Some(res_wda) {
+        fail SessionError {
+            code: "device_mismatch",
+            message: "session \"${saved.id}\" is bound to ${saved.platform.as_str()} device \"${saved.device}\", not iOS WDA \"$res_wda\"; nothing was sent",
+            exit_code: 2,
+        }
+    }
+
+    if saved.platform != resolved_platform {
+        fail SessionError {
+            code: "device_mismatch",
+            message: "session \"${saved.id}\" is bound to ${saved.platform.as_str()} device \"${saved.device}\", not ${resolved_platform.as_str()} device \"$resolved_device\"; nothing was sent",
+            exit_code: 2,
+        }
+    }
+
+    if saved.platform == Platform.Android {
+        if resolved_device != saved.device {
+            fail SessionError {
+                code: "device_mismatch",
+                message: "session \"${saved.id}\" is bound to android device \"${saved.device}\", not \"$resolved_device\"; nothing was sent",
+                exit_code: 2,
+            }
+        }
+    } else if !same_ios_udid(resolved_device, saved.device) {
+        fail SessionError {
+            code: "device_mismatch",
+            message: "session \"${saved.id}\" is bound to native iOS device \"${saved.device}\", not \"$resolved_device\"; nothing was sent",
+            exit_code: 2,
         }
     }
 }
@@ -572,6 +720,9 @@ pub fn encode_session_json(session: PersistedSession) -> str {
     if session.wda_url is .Some(u) {
         w.field_str("wdaUrl", u)
     }
+    if session.vphone_sock is .Some(vs) {
+        w.field_str("vphoneSock", vs)
+    }
     w.field_u64("seq", session.seq)
     if session.snapshot is .Some(snap) {
         w.key("snapshot")
@@ -639,6 +790,7 @@ pub fn load_session(sessions_dir: str, id: str) -> PersistedSession needs { std.
         fail SessionError { code: "invalid_session", message: "missing device in session \"$id\"", exit_code: 2 }
     }
     let wda_url: Option<str> = if val.get_view("wdaUrl") is .Some(v) { v.as_str() } else { .None }
+    let vphone_sock: Option<str> = if val.get_view("vphoneSock") is .Some(v) { v.as_str() } else { .None }
     let seq = if val.get_view("seq") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
     let stopped = if val.get_view("stopped") is .Some(v) { v.as_bool() ?? false } else { false }
     let snapshot: Option<SnapshotScreen> = if val.get_view("snapshot") is .Some(sv) {
@@ -652,6 +804,7 @@ pub fn load_session(sessions_dir: str, id: str) -> PersistedSession needs { std.
         platform,
         device,
         wda_url,
+        vphone_sock,
         seq,
         snapshot,
         stopped,

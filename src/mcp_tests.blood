@@ -124,7 +124,7 @@ test "mcp initialize ping notification skip and tools list" {
         let .Some(list_raw) = list_opt else { assert false }
         let list_val = std.json.Value.parse(list_raw)?
         let tools = get_obj(get_obj(list_val, "result"), "tools")
-        assert tools.len() == 11
+        assert tools.len() == 12
 
         let expected_names: Vec<str> = [
             "phone_devices",
@@ -138,6 +138,7 @@ test "mcp initialize ping notification skip and tools list" {
             "phone_press",
             "phone_open",
             "phone_screenshot",
+            "phone_long_tap",
         ]
         let i: u64 = 0
         while i < expected_names.len() {
@@ -656,4 +657,60 @@ test "mcp preserves edge spaces in exact selectors while rejecting whitespace-on
         McpParamError { .. } => { blank_type_res = true }
     }
     assert blank_type_res
+}
+
+test "mcp supports phone_long_tap phone_tap long flag vphoneSock and TV/Watch remote keys" {
+    let defaults = GlobalOptions {}
+
+    let (g_lt, c_lt) = parse_mcp_tool_call(
+        "phone_long_tap",
+        std.json.Value.parse("{\"ref\":\"e1\",\"seq\":2,\"ms\":850,\"vphoneSock\":\"/tmp/m/vphone.sock\"}")?,
+        defaults,
+    )?
+    assert g_lt.vphone_sock == .Some("/tmp/m/vphone.sock")
+    assert g_lt.device == .None
+    assert c_lt is CliCommand.LongTap {
+        spec: LongTapSpec { target: Target.Ref { ref_id: "e1", seq: .Some(2) }, duration_ms: 850 }
+    }
+
+    let (_, c_tap_long) = parse_mcp_tool_call(
+        "phone_tap",
+        std.json.Value.parse("{\"x\":50,\"y\":60,\"long\":true,\"durationMs\":1200}")?,
+        defaults,
+    )?
+    assert c_tap_long is CliCommand.LongTap {
+        spec: LongTapSpec { target: Target.Coords { point: Point { x: 50, y: 60 } }, duration_ms: 1200 }
+    }
+
+    let (_, c_press_tv) = parse_mcp_tool_call(
+        "phone_press",
+        std.json.Value.parse("{\"key\":\"play-pause\"}")?,
+        defaults,
+    )?
+    assert c_press_tv is CliCommand.Press { key: "play-pause" }
+
+    let (_, c_press_watch) = parse_mcp_tool_call(
+        "phone_press",
+        std.json.Value.parse("{\"key\":\"crown\"}")?,
+        defaults,
+    )?
+    assert c_press_watch is CliCommand.Press { key: "stem-primary" }
+
+    let conflict_args = std.json.Value.parse("{\"device\":\"emu\",\"vphoneSock\":\"/tmp/vphone.sock\"}")?
+    let conflict_err = false
+    try {
+        let _ = parse_mcp_tool_call("phone_devices", conflict_args, defaults)?
+    } catch {
+        McpParamError { .. } => { conflict_err = true }
+    }
+    assert conflict_err
+
+    let bad_ms_args = std.json.Value.parse("{\"ref\":\"e0\",\"ms\":10}")?
+    let bad_ms_err = false
+    try {
+        let _ = parse_mcp_tool_call("phone_long_tap", bad_ms_args, defaults)?
+    } catch {
+        McpParamError { .. } => { bad_ms_err = true }
+    }
+    assert bad_ms_err
 }
