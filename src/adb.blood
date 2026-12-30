@@ -6,10 +6,20 @@ priv const ADB_FOREGROUND_SOCKET_TIMEOUT_MS: u64 = 3_000
 /// Fixed `adb shell` command that reads the current resumed Android activity.
 pub const ANDROID_FOREGROUND_COMMAND: str = "dumpsys activity activities | grep -m1 -E 'topResumedActivity=|mResumedActivity:'"
 priv const MAX_URL_CHARS: u64 = 4096
+/// Maximum characters typed by one `adb shell input text` call.
+pub const MAX_INPUT_TEXT_CHARS: u64 = 12
+/// Minimum ASCII line length that prefers clipboard paste before falling back to paced chunks.
+pub const ASCII_CLIPBOARD_PASTE_MIN_CHARS: u64 = 16
+priv const INPUT_TEXT_CHUNK_PACING_NS: i64 = 50_000_000
+priv const ANDROID_KEYCOMBINATION_MIN_SDK: u32 = 33
+priv const IDLE_TIMEOUT_DIAG: str = "could not get idle state"
 priv const KEYCODE_HOME: u32 = 3
 priv const KEYCODE_BACK: u32 = 4
+priv const KEYCODE_A: u32 = 29
+priv const KEYCODE_V: u32 = 50
 priv const KEYCODE_ENTER: u32 = 66
 priv const KEYCODE_DEL: u32 = 67
+priv const KEYCODE_CTRL_LEFT: u32 = 113
 priv const KEYCODE_APP_SWITCH: u32 = 187
 priv const KEYCODE_MOVE_END: u32 = 123
 priv const KEYCODE_PASTE: u32 = 279
@@ -251,25 +261,96 @@ priv fn encode_adb_chunk(chunk: str) -> str {
     out.to_str() catch { std.Malformed { .. } => chunk.clone() }
 }
 
-/// Encodes one ASCII line into adb shell input text argument chunks, splitting literal %s.
+/// Encodes one ASCII line into adb shell input text argument chunks (at most 12 chars per call, splitting literal %s).
 pub fn encode_adb_text_args(text: str) -> Vec<str> {
-    let parts = text.split("%s")
-    let count = parts.len()
-    let out: Vec<str> = Vec.with_capacity(count)
+    let out: Vec<str> = []
+    let piece = std.text.Builder.with_capacity(MAX_INPUT_TEXT_CHARS)
+    let piece_chars: u64 = 0
+    let prev_percent = false
+    let pos: u64 = 0
+    let n = text.len()
+    while pos < n {
+        let d = std.text.decode_char(text, pos)
+        if piece_chars == MAX_INPUT_TEXT_CHARS || (d.c == 's' && prev_percent) {
+            out.push(encode_adb_chunk(piece.finish()))
+            piece = std.text.Builder.with_capacity(MAX_INPUT_TEXT_CHARS)
+            piece_chars = 0
+            prev_percent = false
+        }
+        piece.push_str(text[pos..pos + d.len])
+        piece_chars += 1
+        prev_percent = d.c == '%'
+        pos += d.len
+    }
+    out.push(encode_adb_chunk(piece.finish()))
+    out
+}
+
+/// Parses `getprop ro.build.version.sdk` stdout into a positive Android API level.
+pub fn parse_android_sdk_level(stdout: str) -> Option<u32> {
+    let trimmed = stdout.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
     let i: u64 = 0
-    while i < count {
-        let combined = std.text.Builder.with_capacity(parts[i].len() + 2)
-        if i > 0 {
-            combined.push_byte('s')
+    while i < trimmed.len() {
+        if !std.text.is_ascii_digit(trimmed.byte(i)) {
+            return .None
         }
-        combined.push_str(parts[i])
-        if i + 1 < count {
-            combined.push_byte('%')
-        }
-        out.push(encode_adb_chunk(combined.finish()))
         i += 1
     }
-    out
+    let sdk = std.num.parse_u32(trimmed) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if sdk > 0u32 { .Some(sdk) } else { .None }
+}
+
+/// Detects Android `cmd clipboard` refusal output (including exit-0 `No shell command implementation.`).
+pub fn clipboard_unsupported_reason(stdout: str, stderr: str) -> Option<str> {
+    let err = stderr.trim()
+    if !err.is_empty() {
+        let lower = std.text.ascii_lower_str(err)
+        if lower.contains("no shell command implementation")
+            || lower.contains("unknown command")
+            || lower.contains("can't find service")
+            || lower.contains("failure calling service")
+            || lower.contains("not supported")
+            || lower.contains("unsupported")
+        {
+            for line in err.lines() {
+                let t = line.trim()
+                if !t.is_empty() {
+                    return .Some(t)
+                }
+            }
+        }
+    }
+    let out = stdout.trim()
+    if !out.is_empty() {
+        let lower = std.text.ascii_lower_str(out)
+        let first_line = ""
+        for line in out.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                first_line = t
+                break
+            }
+        }
+        let first_lower = std.text.ascii_lower_str(first_line)
+        if first_lower == "no shell command implementation"
+            || first_lower == "no shell command implementation."
+            || first_lower.starts_with("unknown command")
+            || first_lower == "cmd: can't find service: clipboard"
+            || lower.contains("can't find service: clipboard")
+            || lower.contains("failure calling service")
+            || first_lower == "not supported"
+            || first_lower == "unsupported"
+        {
+            return .Some(first_line)
+        }
+    }
+    .None
 }
 
 /// Validates an Android reverse-DNS package name before passing it to adb.
@@ -393,18 +474,33 @@ priv fn exit_is_ok(exit: std.sys.Exit) -> bool {
     }
 }
 
-priv fn first_diag_line(stdout: str, stderr: str, exit: std.sys.Exit) -> str {
+/// Formats the first diagnostic line from adb stdout/stderr, appending actionable hints for idle-state failures.
+pub fn first_diag_line(stdout: str, stderr: str, exit: std.sys.Exit) -> str {
+    let first: Option<str> = .None
     for line in stdout.lines() {
         let t = line.trim()
         if !t.is_empty() {
-            return t
+            if std.text.ascii_lower_str(t).contains(IDLE_TIMEOUT_DIAG) {
+                return "$t The screen keeps moving (for example during an animation, video, or live content). Wait for the screen to settle, pause the animation, or use a screenshot or targeted action."
+            }
+            if first.is_none() {
+                first = .Some(t)
+            }
         }
     }
     for line in stderr.lines() {
         let t = line.trim()
         if !t.is_empty() {
-            return t
+            if std.text.ascii_lower_str(t).contains(IDLE_TIMEOUT_DIAG) {
+                return "$t The screen keeps moving (for example during an animation, video, or live content). Wait for the screen to settle, pause the animation, or use a screenshot or targeted action."
+            }
+            if first.is_none() {
+                first = .Some(t)
+            }
         }
+    }
+    if first is .Some(line) {
+        return line
     }
     match exit {
         std.sys.Exit.Code { code } => "exit $code",
@@ -434,8 +530,12 @@ priv fn has_word_ascii(text: str, word: str) -> bool {
     false
 }
 
-priv fn has_android_shell_error(output: str) -> bool {
+/// Returns true when Android shell output contains a known shell, Binder, or uiautomator error.
+pub fn has_android_shell_error(output: str) -> bool {
+    let lower = std.text.ascii_lower_str(output)
     output.contains("monkey aborted")
+        || lower.contains(IDLE_TIMEOUT_DIAG)
+        || lower.contains("failure calling service")
         || has_word_ascii(output, "Exception")
         || has_word_ascii(output, "Error")
 }
@@ -613,26 +713,64 @@ pub fn adb_guard_untargeted_type(serial: str) needs { std.sys.Process, std.sys.N
     }
 }
 
-priv fn adb_run_shell_checked(
+priv fn adb_run_shell_outcome(
     serial: str,
     shell_args: Vec<str>,
     label: str,
-) -> str needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
-    if try_adb_socket_shell_checked(serial, shell_args, label)? is .Some(stdout) {
-        return stdout
+) -> AdbShellOutcome needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    if try_adb_socket_shell_outcome(serial, shell_args, label) is .Some(outcome) {
+        return outcome
     }
     let args: Vec<str> = Vec.with_capacity(shell_args.len() + 1)
     args.push("shell")
     for a in shell_args {
         args.push(a.clone())
     }
-    let out = adb_run_raw(.Some(serial.clone()), args)?
+    let out = adb_run_raw(.Some(serial.clone()), args) catch {
+        TransportError { message } => return AdbShellOutcome.TransportFailed { message },
+    }
+    if out.timed_out {
+        return AdbShellOutcome.TransportFailed { message: "adb $label timed out" }
+    }
     let combined = "${out.stdout}\n${out.stderr}"
     if !exit_is_ok(out.status) || has_android_shell_error(combined) {
         let detail = first_diag_line(out.stdout, out.stderr, out.status)
-        fail TransportError { message: "adb $label failed: $detail" }
+        return AdbShellOutcome.CommandFailed { message: "adb $label failed: $detail" }
     }
-    out.stdout
+    AdbShellOutcome.Ok { stdout: out.stdout, stderr: out.stderr }
+}
+
+priv fn adb_run_shell_checked(
+    serial: str,
+    shell_args: Vec<str>,
+    label: str,
+) -> str needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    match adb_run_shell_outcome(serial, shell_args, label) {
+        AdbShellOutcome.Ok { stdout, .. } => stdout,
+        AdbShellOutcome.CommandFailed { message } => fail TransportError { message },
+        AdbShellOutcome.TransportFailed { message } => fail TransportError { message },
+    }
+}
+
+/// Reads Android API level via `getprop ro.build.version.sdk`, failing open to `.None` on errors.
+pub fn adb_android_sdk_level(serial: str) -> Option<u32> needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    let sock_out: Option<str> = try {
+        try_adb_socket_shell_raw(serial, "getprop ro.build.version.sdk")?
+    } catch {
+        TransportError { .. } => .None,
+    }
+    if sock_out is .Some(stdout) {
+        return parse_android_sdk_level(stdout)
+    }
+    let args: Vec<str> = []
+    args.push("shell")
+    args.push("getprop")
+    args.push("ro.build.version.sdk")
+    let out = adb_run_raw(.Some(serial.clone()), args) catch { TransportError { .. } => return .None }
+    if !exit_is_ok(out.status) {
+        return .None
+    }
+    parse_android_sdk_level(out.stdout)
 }
 
 /// Lists all local Android devices and reports whether native ADB TCP socket or adb binary fallback was used.
@@ -698,11 +836,15 @@ priv fn extract_xml_hierarchy(raw: str) -> Option<str> {
 /// Dumps raw Android accessibility XML via uiautomator dump (native ADB socket with binary fallback).
 pub fn adb_dump_ui_xml(serial: str) -> str needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let used_socket = false
+    let direct_diag: Option<str> = .None
     if try_adb_socket_exec(serial, "uiautomator dump /dev/tty")? is .Some(raw_bytes) {
         used_socket = true
         let text = std.text.from_utf8_lossy(raw_bytes.view_of())
         if extract_xml_hierarchy(text) is .Some(xml) {
             return xml
+        }
+        if std.text.ascii_lower_str(text).contains(IDLE_TIMEOUT_DIAG) {
+            direct_diag = .Some(first_diag_line(text, "", std.sys.Exit.Unknown))
         }
     }
 
@@ -715,6 +857,10 @@ pub fn adb_dump_ui_xml(serial: str) -> str needs { std.sys.Process, std.sys.Net,
         let direct = adb_run_raw(.Some(serial.clone()), direct_args)?
         if extract_xml_hierarchy(direct.stdout) is .Some(xml) {
             return xml
+        }
+        let direct_combined = "${direct.stdout}\n${direct.stderr}"
+        if std.text.ascii_lower_str(direct_combined).contains(IDLE_TIMEOUT_DIAG) {
+            direct_diag = .Some(first_diag_line(direct.stdout, direct.stderr, direct.status))
         }
     }
 
@@ -775,31 +921,22 @@ pub fn adb_dump_ui_xml(serial: str) -> str needs { std.sys.Process, std.sys.Net,
         .Err(e) => fail e,
     }
     if !stdout.contains("<hierarchy") {
+        if direct_diag is .Some(diag) {
+            fail TransportError { message: "adb shell uiautomator dump failed: $diag" }
+        }
         fail TransportError { message: "uiautomator dump returned no hierarchy" }
     }
     stdout
 }
 
-/// Captures, parses, and formats the Android UI tree.
+/// Captures, parses, and formats the Android UI tree (recovering display labels for unnamed controls).
 pub fn adb_capture_ui(serial: str) -> AndroidUiCapture needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     let xml = adb_dump_ui_xml(serial)?
     let physical = adb_wm_size(serial)
-    let rotation = uiautomator_rotation(xml)
-    let screen: Option<ScreenSize> = if physical is .Some(sz) {
-        if rotation % 2 == 1 {
-            .Some(ScreenSize { width: sz.height, height: sz.width })
-        } else {
-            .Some(sz)
-        }
-    } else {
-        .None
-    }
-    let effective = screen ?? ScreenSize { width: 1_000_000, height: 1_000_000 }
-    let nodes = parse_uiautomator_xml(xml, effective)
-    let package_name = uiautomator_package(xml, effective)
-    let formatted = format_elements(nodes, FormatOptions {})
+    let (raw_nodes, display_nodes, screen, package_name, rotation) = parse_uiautomator_snapshot_nodes(xml, physical)
+    let formatted = format_elements(display_nodes, FormatOptions {})
     AndroidUiCapture {
-        nodes,
+        nodes: raw_nodes,
         formatted,
         screen,
         package_name,
@@ -840,22 +977,100 @@ pub fn adb_keyevent(serial: str, keycode: u32) needs { std.sys.Process, std.sys.
     let _ = adb_run_shell_checked(serial, args, "shell input keyevent")?
 }
 
-/// Clears the currently focused Android text field.
-pub fn adb_clear_focused(serial: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+priv fn adb_ctrl_combination_outcome(
+    serial: str,
+    keycode: u32,
+) -> AdbShellOutcome needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
     let combo: Vec<str> = []
     combo.push("input")
     combo.push("keycombination")
-    combo.push("113")
-    combo.push("29")
-    let combo_ok = try {
-        let _ = adb_run_shell_checked(serial, combo, "shell input keycombination")?
-        true
-    } catch {
-        TransportError { .. } => false,
+    combo.push("$KEYCODE_CTRL_LEFT")
+    combo.push("$keycode")
+    match adb_run_shell_outcome(serial, combo, "shell input keycombination") {
+        AdbShellOutcome.Ok { stdout, stderr } => {
+            let lower = std.text.ascii_lower_str("$stdout\n$stderr")
+            if lower.contains("unknown command") || lower.contains("usage:") {
+                AdbShellOutcome.CommandFailed { message: "adb shell input keycombination unsupported" }
+            } else {
+                AdbShellOutcome.Ok { stdout, stderr }
+            }
+        }
+        other => other,
     }
-    if combo_ok {
-        adb_keyevent(serial, KEYCODE_DEL)?
-        return
+}
+
+priv fn adb_set_clipboard_text_outcome(
+    serial: str,
+    line: str,
+) -> AdbShellOutcome needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    let quoted = single_quote_sh(line)
+    let args: Vec<str> = []
+    args.push("cmd")
+    args.push("clipboard")
+    args.push("set-text")
+    args.push(move quoted)
+    match adb_run_shell_outcome(serial, args, "shell cmd clipboard set-text") {
+        AdbShellOutcome.Ok { stdout, stderr } => {
+            if clipboard_unsupported_reason(stdout, stderr) is .Some(reason) {
+                AdbShellOutcome.CommandFailed {
+                    message: "adb shell cmd clipboard set-text failed: clipboard input is unsupported on this device ($reason); refusing to paste stale clipboard",
+                }
+            } else {
+                AdbShellOutcome.Ok { stdout, stderr }
+            }
+        }
+        other => other,
+    }
+}
+
+priv fn adb_paste_outcome(
+    serial: str,
+    sdk_opt: Option<u32>,
+) -> AdbShellOutcome needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    if sdk_opt is .Some(sdk) {
+        if sdk < ANDROID_KEYCOMBINATION_MIN_SDK {
+            let paste_args: Vec<str> = ["input", "keyevent", "$KEYCODE_PASTE"]
+            return adb_run_shell_outcome(serial, paste_args, "shell input keyevent")
+        }
+    }
+    match adb_ctrl_combination_outcome(serial, KEYCODE_V) {
+        AdbShellOutcome.Ok { stdout, stderr } => AdbShellOutcome.Ok { stdout, stderr },
+        AdbShellOutcome.TransportFailed { message } => AdbShellOutcome.TransportFailed { message },
+        AdbShellOutcome.CommandFailed { .. } => {
+            let paste_args: Vec<str> = ["input", "keyevent", "$KEYCODE_PASTE"]
+            adb_run_shell_outcome(serial, paste_args, "shell input keyevent")
+        }
+    }
+}
+
+priv fn adb_type_ascii_chunks(
+    serial: str,
+    line: str,
+) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    let chunks = encode_adb_text_args(line)
+    let c_idx: u64 = 0
+    for chunk in chunks {
+        if c_idx > 0 {
+            std.sys.Clock.sleep(std.time.Duration { ns: INPUT_TEXT_CHUNK_PACING_NS })
+        }
+        let args: Vec<str> = []
+        args.push("input")
+        args.push("text")
+        args.push(chunk.clone())
+        let _ = adb_run_shell_checked(serial, args, "shell input text")?
+        c_idx += 1
+    }
+}
+
+/// Clears the currently focused Android text field.
+pub fn adb_clear_focused(serial: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    let sdk = adb_android_sdk_level(serial)
+    let skip_combo = if sdk is .Some(level) { level < ANDROID_KEYCOMBINATION_MIN_SDK } else { false }
+    if !skip_combo {
+        if adb_ctrl_combination_outcome(serial, KEYCODE_A) is AdbShellOutcome.Ok { .. } {
+            adb_keyevent(serial, KEYCODE_DEL)?
+            return
+        }
     }
     adb_keyevent(serial, KEYCODE_MOVE_END)?
     let dels: Vec<str> = Vec.with_capacity(66)
@@ -877,11 +1092,18 @@ pub fn validate_adb_text(text: str) fails { TransportError } {
     if contains_nul_byte(text) {
         fail TransportError { message: "text must not contain NUL bytes" }
     }
+    if text.contains("\t") {
+        fail TransportError {
+            message: "text must not contain tab characters (\\t); use `blood-phone press tab` to move focus",
+        }
+    }
 }
 
 /// Types text into the focused Android field using native ADB socket with fixed-argv adb fallback.
 pub fn adb_type_text(serial: str, text: str) needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
     validate_adb_text(text)?
+    let sdk_loaded = false
+    let sdk_level: Option<u32> = .None
     let lines = text.split("\n")
     let idx: u64 = 0
     while idx < lines.len() {
@@ -896,23 +1118,42 @@ pub fn adb_type_text(serial: str, text: str) needs { std.sys.Process, std.sys.Ne
         }
         if !line.is_empty() {
             if std.text.is_ascii(line) {
-                let chunks = encode_adb_text_args(line)
-                for chunk in chunks {
-                    let args: Vec<str> = []
-                    args.push("input")
-                    args.push("text")
-                    args.push(chunk.clone())
-                    let _ = adb_run_shell_checked(serial, args, "shell input text")?
+                let pasted = false
+                if line.len() >= ASCII_CLIPBOARD_PASTE_MIN_CHARS {
+                    if !sdk_loaded {
+                        sdk_level = adb_android_sdk_level(serial)
+                        sdk_loaded = true
+                    }
+                    match adb_set_clipboard_text_outcome(serial, line) {
+                        AdbShellOutcome.Ok { .. } => {
+                            match adb_paste_outcome(serial, sdk_level) {
+                                AdbShellOutcome.Ok { .. } => { pasted = true }
+                                AdbShellOutcome.TransportFailed { message } => fail TransportError { message },
+                                AdbShellOutcome.CommandFailed { .. } => {}
+                            }
+                        }
+                        AdbShellOutcome.TransportFailed { message } => fail TransportError { message },
+                        AdbShellOutcome.CommandFailed { .. } => {}
+                    }
+                }
+                if !pasted {
+                    adb_type_ascii_chunks(serial, line)?
                 }
             } else {
-                let quoted = single_quote_sh(line)
-                let args: Vec<str> = []
-                args.push("cmd")
-                args.push("clipboard")
-                args.push("set-text")
-                args.push(move quoted)
-                let _ = adb_run_shell_checked(serial, args, "shell cmd clipboard set-text")?
-                adb_keyevent(serial, KEYCODE_PASTE)?
+                if !sdk_loaded {
+                    sdk_level = adb_android_sdk_level(serial)
+                    sdk_loaded = true
+                }
+                match adb_set_clipboard_text_outcome(serial, line) {
+                    AdbShellOutcome.Ok { .. } => {}
+                    AdbShellOutcome.CommandFailed { message } => fail TransportError { message },
+                    AdbShellOutcome.TransportFailed { message } => fail TransportError { message },
+                }
+                match adb_paste_outcome(serial, sdk_level) {
+                    AdbShellOutcome.Ok { .. } => {}
+                    AdbShellOutcome.CommandFailed { message } => fail TransportError { message },
+                    AdbShellOutcome.TransportFailed { message } => fail TransportError { message },
+                }
             }
         }
         idx += 1

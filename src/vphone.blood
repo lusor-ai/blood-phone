@@ -13,12 +13,12 @@ priv const VPHONE_SCREENSHOT_RPC_TIMEOUT_MS: u64 = 15_000
 priv const VPHONE_MAX_JSON_LINE_BYTES: u64 = 33_554_432
 priv const VPHONE_MAX_UI_TREE_ELEMENTS: u64 = 200
 
-/// Wire protocol spoken by a local vphone.sock daemon (`vphone-cli` 3.x / 3.5.1 or `vphone-blood`).
+/// Wire protocol spoken by a local vphone.sock daemon (`vphone-cli` 3.x / 3.6.0 or `vphone-blood`).
 @derive(Copy, Eq, Show)
 pub enum VphoneProtocol {
-    /// vphone-cli 3.x (verified through 3.5.1) newline-delimited `{"t":"ping"}` / `{"t":"rpc","method":...,"params":...}`.
+    /// vphone-cli 3.x (verified through 3.6.0) newline-delimited `{"t":"ping"}` / `{"t":"rpc","method":...,"params":...}`.
     Vphone3x,
-    /// vphone-blood (3.5.1 ABI) newline-delimited JSON-RPC 2.0 `{"jsonrpc":"2.0","id":1,"method":...,"params":...}`.
+    /// vphone-blood (3.6.0 ABI) newline-delimited JSON-RPC 2.0 `{"jsonrpc":"2.0","id":1,"method":...,"params":...}`.
     VphoneBloodJsonRpc,
 }
 
@@ -2068,24 +2068,39 @@ priv fn vphone_temp_png_screenshot_fallback(
     bytes.into_vec()
 }
 
-/// Lists guest applications over vphone.sock (`apps.list`), rejecting simulated mock responses.
-pub fn vphone_list_apps(
+/// Returns true when an `apps.list` RPC error indicates an older 3.5.x guest rejected the
+/// `bundle_id` parameter so the caller can cleanly fall back to `{}` and filter client-side.
+pub fn vphone_should_fallback_bundle_id(err_msg: str) -> bool {
+    let lower = std.text.ascii_lower_str(err_msg)
+    if lower.contains("timed out")
+        || lower.contains("failed to connect")
+        || lower.contains("closed without responding")
+        || lower.contains("recv failed")
+        || lower.contains("send failed")
+        || lower.contains("poll failed")
+        || lower.contains("simulated")
+    {
+        return false
+    }
+    lower.contains("-32602")
+        || lower.contains("invalid param")
+        || lower.contains("invalid arg")
+        || lower.contains("unknown param")
+        || lower.contains("unknown arg")
+        || lower.contains("unknown field")
+        || lower.contains("unexpected")
+        || lower.contains("unsupported")
+        || lower.contains("unrecognized")
+        || lower.contains("bundle_id")
+        || lower.contains("bundleid")
+}
+
+priv fn vphone_call_apps_list(
     sock_path: str,
     protocol: VphoneProtocol,
-    filter: Option<str>,
-) -> Vec<VphoneAppInfo> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TransportError } {
-    let pw = std.json.Writer.new()
-    pw.begin_object()
-    if filter is .Some(f) {
-        let tf = f.trim()
-        if !tf.is_empty() {
-            pw.field_str("filter", tf)
-        }
-    }
-    pw.end_object()
-    let params_json = pw.finish()
-
-    let val = match protocol {
+    params_json: str,
+) -> std.json.Value needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TransportError } {
+    match protocol {
         VphoneProtocol.VphoneBloodJsonRpc => {
             let v = vphone_blood_jsonrpc(sock_path, "apps.list", params_json, VPHONE_ACTION_RPC_TIMEOUT_MS)?
             if v.get_view("simulated") is .Some(sv) {
@@ -2099,7 +2114,9 @@ pub fn vphone_list_apps(
         }
         VphoneProtocol.Vphone3x => vphone_3x_rpc(sock_path, "apps.list", params_json, VPHONE_ACTION_RPC_TIMEOUT_MS)?,
     }
+}
 
+priv fn parse_vphone_apps_list(val: std.json.Value, target_bundle_id: Option<str>) -> Vec<VphoneAppInfo> {
     let arr_opt: Option<std.json.Value> = if val.is_array() {
         .Some(val.clone())
     } else if val.get_view("apps") is .Some(av) {
@@ -2115,15 +2132,85 @@ pub fn vphone_list_apps(
             if arr.at_view(i) is .Some(item) {
                 let obj = item.to_owned()
                 if vphone_first_str(obj, ["bundle_id", "bundleId", "id", "identifier"]) is .Some(bid) {
-                    let name = vphone_first_str(obj, ["name", "display_name", "displayName", "title"])
-                    let state = vphone_first_str(obj, ["state", "status"])
-                    out.push(VphoneAppInfo { bundle_id: bid, name, state })
+                    let keep = if target_bundle_id is .Some(tb) { bid == tb } else { true }
+                    if keep {
+                        let name = vphone_first_str(obj, ["name", "display_name", "displayName", "title"])
+                        let state = vphone_first_str(obj, ["state", "status"])
+                        out.push(VphoneAppInfo { bundle_id: bid, name, state })
+                    }
                 }
             }
             i += 1
         }
     }
     out
+}
+
+/// Lists guest applications over vphone.sock (`apps.list`), supporting optional `bundle_id`
+/// targeting for vphone-cli 3.6.0 with clean fallback to `{}` on older 3.5.x guests.
+pub fn vphone_list_apps(
+    sock_path: str,
+    protocol: VphoneProtocol,
+    filter: Option<str>,
+    bundle_id: Option<str>,
+) -> Vec<VphoneAppInfo> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TransportError } {
+    let clean_filter: Option<str> = if filter is .Some(f) {
+        let tf = f.trim()
+        if !tf.is_empty() { .Some(tf) } else { .None }
+    } else {
+        .None
+    }
+    let clean_bundle: Option<str> = if bundle_id is .Some(b) {
+        let tb = b.trim()
+        if !tb.is_empty() { .Some(tb) } else { .None }
+    } else {
+        .None
+    }
+
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    if clean_filter is .Some(tf) {
+        pw.field_str("filter", tf)
+    }
+    if clean_bundle is .Some(tb) {
+        pw.field_str("bundle_id", tb)
+    }
+    pw.end_object()
+    let params_json = pw.finish()
+
+    let val = if clean_bundle.is_some() {
+        let res: Result<std.json.Value, TransportError> = try vphone_call_apps_list(sock_path, protocol, params_json)
+        match res {
+            .Ok(v) => v,
+            .Err(TransportError { message }) => {
+                if !vphone_should_fallback_bundle_id(message) {
+                    fail TransportError { message }
+                }
+                if clean_filter is .Some(tf) {
+                    let fw = std.json.Writer.new()
+                    fw.begin_object()
+                    fw.field_str("filter", tf)
+                    fw.end_object()
+                    let f_res: Result<std.json.Value, TransportError> = try vphone_call_apps_list(sock_path, protocol, fw.finish())
+                    match f_res {
+                        .Ok(v) => v,
+                        .Err(TransportError { message: fmsg }) => {
+                            if !vphone_should_fallback_bundle_id(fmsg) {
+                                fail TransportError { message: fmsg }
+                            }
+                            vphone_call_apps_list(sock_path, protocol, "{}")?
+                        }
+                    }
+                } else {
+                    vphone_call_apps_list(sock_path, protocol, "{}")?
+                }
+            }
+        }
+    } else {
+        vphone_call_apps_list(sock_path, protocol, params_json)?
+    }
+
+    parse_vphone_apps_list(val, clean_bundle)
 }
 
 /// Captures a validated PNG screenshot from a vphone guest over vphone.sock.

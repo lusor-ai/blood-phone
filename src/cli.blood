@@ -1,7 +1,7 @@
 namespace phone_cli_blood
 
 /// CLI version string printed by blood-phone --version.
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 /// Standard CLI exit codes matching phone-cli.
 pub const EXIT_OK: u8 = 0
@@ -14,7 +14,7 @@ priv const DEFAULT_SWIPE_DURATION_MS: u32 = 300
 priv const DEFAULT_SCROLL_DURATION_MS: u32 = 350
 priv const MAX_SWIPE_MS: u32 = 60_000
 
-priv const ROOT_USAGE: str = "blood-phone 0.3.0: pure Blood phone control CLI and stdio MCP server\n\nUsage:\n  blood-phone [global options] <command> [args]\n\nCommands:\n  devices                      List local Android (adb), iOS 27+ (native helper), vphone (Unix socket), and iPhone (WDA) devices\n  doctor                       Check Blood runtime, Android adb, iOS 27+ helper, vphone.sock, and loopback iPhone WDA\n  snapshot (tree) [-i]         Read UI tree with generational seq + e0..eN refs\n  read [-i]                    Read current screen as Markdown with seq + e0..eN refs\n  tap <ref|x y|--text|...>     Tap by snapshot ref, coordinates, or selector (pass --long [--ms <n>] for long press)\n  long-tap <ref|x y|--text|..> Press and hold by snapshot ref, coordinates, or selector (--ms 50..10000, default 600)\n  type <text> [options]        Type text into focused field or target element\n  swipe <dir|x1 y1 x2 y2>      Swipe by direction or coordinates\n  scroll <up|down|left|right>  Scroll the screen by direction and amount\n  press <key>                  Press a mobile, TV, or Watch remote key\n  open <app-or-url>            Open an app alias, package/bundle ID, or URL\n  apps [--filter <mode>]       List guest apps on a vphone session (all|user|system|running)\n  screenshot [path] [--base64] Capture the screen as PNG\n  mcp                          Start stdio JSON-RPC 2.0 MCP server (12 phone_* tools)\n  format --file <xml> [opts]   Parse and format an Android uiautomator XML dump\n\nGlobal Options (accepted anywhere):\n  -d, --device <id-or-name>    Target Android serial, iOS 27+ UDID or name, vphone VM id, or loopback WDA URL\n  --vphone-sock <path>         Target a local vphone 3.x / vphone-blood Unix domain socket (vphone.sock)\n  --wda-url <url>              iPhone WebDriverAgent loopback http:// URL\n  --session, --id <name>       Session name (auto-defaults per device)\n  --format <fmt>               Output format: compact, markdown (md), or json\n  --json                       Output structured JSON on every command\n  -V, --version                Print version\n  -h, --help                   Show help\n\nAndroid devices (phones, tablets, Android TV, Fire TV, Wear OS) connect over Wi-Fi (adb connect or Wireless Debugging), USB adb, or Android Emulators.\niPhones on iOS 27+ connect with zero Xcode over USB, Wi-Fi, or Tailscale via the companion phone helper.\nLocal virtual Apple devices (iOS, iPadOS, tvOS, watchOS, visionOS) connect directly over vphone.sock (--vphone-sock or ~/.vphone/machines/*/vphone.sock).\nPre-iOS 27 iPhones and Simulators connect through WebDriverAgent over a loopback http:// tunnel (--wda-url) or USB iproxy.\nZero third-party dependencies, zero Unsafe, and zero Blood TLS/crypto.\n"
+priv const ROOT_USAGE: str = "blood-phone 0.4.0: pure Blood phone control CLI and stdio MCP server\n\nUsage:\n  blood-phone [global options] <command> [args]\n\nCommands:\n  devices                      List local Android (adb), iOS 27+ (native helper), vphone (Unix socket), and iPhone (WDA) devices\n  doctor                       Check Blood runtime, Android adb, iOS 27+ helper, vphone.sock, and loopback iPhone WDA\n  snapshot (tree) [-i]         Read UI tree with generational seq + e0..eN refs\n  read [-i]                    Read current screen as Markdown with seq + e0..eN refs\n  tap <ref|x y|--text|...>     Tap by snapshot ref, coordinates, or selector (pass --long [--ms <n>] for long press)\n  long-tap <ref|x y|--text|..> Press and hold by snapshot ref, coordinates, or selector (--ms 50..10000, default 600)\n  type <text> [options]        Type text into focused field or target element\n  swipe <dir|x1 y1 x2 y2>      Swipe by direction or coordinates\n  scroll <up|down|left|right>  Scroll the screen by direction and amount\n  press <key>                  Press a mobile, TV, or Watch remote key\n  open <app-or-url>            Open an app alias, package/bundle ID, or URL\n  apps [--filter <mode>] [--bundle-id <id>] List guest apps on a vphone session (all|user|system|running)\n  screenshot [path] [--base64] Capture the screen as PNG\n  mcp                          Start stdio JSON-RPC 2.0 MCP server (12 phone_* tools)\n  format --file <xml> [opts]   Parse and format an Android uiautomator XML dump\n\nGlobal Options (accepted anywhere):\n  -d, --device <id-or-name>    Target Android serial, iOS 27+ UDID or name, vphone VM id, or loopback WDA URL\n  --vphone-sock <path>         Target a local vphone 3.x / vphone-blood Unix domain socket (vphone.sock)\n  --wda-url <url>              iPhone WebDriverAgent loopback http:// URL\n  --session, --id <name>       Session name (auto-defaults per device)\n  --format <fmt>               Output format: compact, markdown (md), or json\n  --json                       Output structured JSON on every command\n  -V, --version                Print version\n  -h, --help                   Show help\n\nAndroid devices (phones, tablets, Android TV, Fire TV, Wear OS) connect over Wi-Fi (adb connect or Wireless Debugging), USB adb, or Android Emulators.\niPhones on iOS 27+ connect with zero Xcode over USB, Wi-Fi, or Tailscale via the companion phone helper.\nLocal virtual Apple devices (iOS, iPadOS, tvOS, watchOS, visionOS) connect directly over vphone.sock (--vphone-sock or ~/.vphone/machines/*/vphone.sock).\nPre-iOS 27 iPhones and Simulators connect through WebDriverAgent over a loopback http:// tunnel (--wda-url) or USB iproxy.\nZero third-party dependencies, zero Unsafe, and zero Blood TLS/crypto.\n"
 
 /// Structured CLI error with exit code and optional fresh snapshot for stale_ref.
 pub struct CliError {
@@ -170,7 +170,7 @@ pub enum CliCommand {
     Scroll { direction: Direction, amount: f64 },
     Press { key: str },
     Open { target: str },
-    Apps { filter: Option<str> },
+    Apps { filter: Option<str>, bundle_id: Option<str> },
     Screenshot { path: Option<str>, base64: bool },
     Mcp,
     Format { spec: FormatSpec },
@@ -732,6 +732,7 @@ priv fn parse_open_args(args: Vec<str>) -> CliCommand fails { CliError } {
 
 priv fn parse_apps_args(args: Vec<str>) -> CliCommand fails { CliError } {
     let filter: Option<str> = .None
+    let bundle_id: Option<str> = .None
     let idx: u64 = 0
     while idx < args.len() {
         let cur = args[idx]
@@ -742,13 +743,20 @@ priv fn parse_apps_args(args: Vec<str>) -> CliCommand fails { CliError } {
                 fail bad_req("bad_request", "invalid --filter \"$v\" (expected all, user, system, or running)")
             }
             filter = .Some(low)
+        } else if cur == "--bundle-id" || cur.starts_with("--bundle-id=") {
+            let v = take_opt_value(args, mut idx, "--bundle-id")?
+            let trimmed = v.trim()
+            if trimmed.is_empty() {
+                fail bad_req("bad_request", "--bundle-id must not be empty")
+            }
+            bundle_id = .Some(trimmed)
         } else if cur.starts_with("-") {
             fail bad_req("unsupported_option", "unknown option \"$cur\" for apps")
         } else {
             fail bad_req("bad_request", "apps accepts no positional arguments (got \"$cur\")")
         }
     }
-    CliCommand.Apps { filter }
+    CliCommand.Apps { filter, bundle_id }
 }
 
 priv fn parse_screenshot_args(args: Vec<str>) -> CliCommand fails { CliError } {
@@ -1027,8 +1035,9 @@ pub fn write_snapshot_output_json(mut w: std.json.Writer, screen: SnapshotScreen
     }
     w.key("elements")
     w.begin_array()
+    let display_els = display_elements_for_snapshot(screen, interactive_only)
     let idx: u64 = 0
-    for el in screen.elements {
+    for el in display_els {
         if interactive_only && !is_element_interactive(el) {
             idx += 1
             continue
@@ -2218,8 +2227,9 @@ priv fn build_snapshot_command_result(
     }
     w.key("elements")
     w.begin_array()
+    let display_els = display_elements_for_snapshot(snap, interactive)
     let idx: u64 = 0
-    for el in snap.elements {
+    for el in display_els {
         if interactive && !is_element_interactive(el) {
             idx += 1
             continue
@@ -2769,10 +2779,11 @@ priv fn exec_screenshot(
 priv fn exec_apps(
     global: GlobalOptions,
     filter: Option<str>,
+    bundle_id: Option<str>,
 ) -> CommandResult needs { std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CliError } {
     let resolved = resolve_local_device(global)?
     let apps = match resolved {
-        ResolvedDevice.Vphone { sock_path, protocol, .. } => vphone_list_apps(sock_path, protocol, filter) catch {
+        ResolvedDevice.Vphone { sock_path, protocol, .. } => vphone_list_apps(sock_path, protocol, filter, bundle_id) catch {
             TransportError { message } => fail runtime_err("apps_error", message),
         },
         _ => fail bad_req("unsupported", "apps listing is currently supported on vphone devices (--vphone-sock)"),
@@ -2817,7 +2828,7 @@ pub fn execute_device_command(
     match cmd {
         CliCommand.Devices => exec_devices(global)?,
         CliCommand.Doctor => exec_doctor(global)?,
-        CliCommand.Apps { filter } => exec_apps(global, filter)?,
+        CliCommand.Apps { filter, bundle_id } => exec_apps(global, filter, bundle_id)?,
         CliCommand.Screenshot { path, base64 } => exec_screenshot(global, path, base64)?,
         other => exec_with_session(global, other)?,
     }

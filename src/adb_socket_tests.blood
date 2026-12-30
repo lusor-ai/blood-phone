@@ -405,3 +405,113 @@ test "adb socket checked shell fails on EOF before exit marker without retrying 
         }
     }
 }
+
+test "adb_type_text enforces SDK-aware clipboard paste, Binder fallback to paced 12-char chunks, and strict non-ASCII refusal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+
+        scope {
+            let srv = fork {
+                let cmds: Vec<str> = []
+                let run_res: Result<(), TransportError> = try {
+                    let i: u64 = 0
+                    while i < 15u64 {
+                        let conn = std.sys.Net.accept(listener) catch {
+                            std.sys.IoError { kind, .. } => fail TransportError { message: kind.message() },
+                        }
+                        defer std.sys.Net.close_quiet(move conn)
+                        let tr = mock_adb_read_packet(conn)?
+                        socket_send_all(conn, std.bytes.of_str("OKAY").view_of(), "tr ok")?
+                        let cmd = mock_adb_read_packet(conn)?
+                        cmds.push("$tr|$cmd")
+
+                        if cmd == "shell:getprop ro.build.version.sdk" {
+                            let sdk_str = if tr == "host:transport:DEV31" { "OKAY31\r\n" } else { "OKAY34\r\n" }
+                            socket_send_all(conn, std.bytes.of_str(sdk_str).view_of(), "sdk")?
+                        } else if cmd.starts_with("shell:cmd clipboard set-text ") {
+                            if tr == "host:transport:DEVBINDER" {
+                                socket_send_all(
+                                    conn,
+                                    std.bytes.of_str("OKAYcmd: Failure calling service clipboard: Broken pipe (-32)\r\n__BLOOD_ADB_EXIT=0\r\n").view_of(),
+                                    "binder fail",
+                                )?
+                            } else {
+                                socket_send_all(conn, std.bytes.of_str("OKAY\r\n__BLOOD_ADB_EXIT=0\r\n").view_of(), "clip ok")?
+                            }
+                        } else if cmd == "exec:uiautomator dump /dev/tty" {
+                            socket_send_all(
+                                conn,
+                                std.bytes.of_str("OKAYERROR: could not get idle state.\r\n").view_of(),
+                                "idle tty",
+                            )?
+                        } else if cmd.starts_with("shell:uiautomator dump ") {
+                            socket_send_all(
+                                conn,
+                                std.bytes.of_str("OKAYERROR: could not get idle state.\r\n__BLOOD_ADB_EXIT=0\r\n").view_of(),
+                                "idle file",
+                            )?
+                        } else if cmd.starts_with("shell:rm -f ") {
+                            socket_send_all(conn, std.bytes.of_str("OKAY").view_of(), "rm ok")?
+                        } else {
+                            socket_send_all(conn, std.bytes.of_str("OKAY\r\n__BLOOD_ADB_EXIT=0\r\n").view_of(), "shell ok")?
+                        }
+                        i += 1
+                    }
+                }
+                match run_res {
+                    .Ok(_) => cmds,
+                    .Err(_) => cmds,
+                }
+            }
+
+            let client_res: Result<(), TransportError> = try {
+                provide { std.sys.Env.Test } {
+                    std.sys.Env.Test.set("ADB_SERVER_SOCKET", "tcp:127.0.0.1:$port")
+                    std.sys.Env.Test.set("PATH", "/nonexistent-no-adb-fallback")
+
+                    adb_type_text("DEV34", "abcdefghijklmnopqr")?
+                    adb_type_text("DEV31", "abcdefghijklmnopqr")?
+
+                    let timer = std.time.Timer.start()
+                    adb_type_text("DEVBINDER", "0123456789abcdefghij")?
+                    let elapsed_ms = timer.elapsed_ns() / 1_000_000
+                    assert elapsed_ms >= 40
+
+                    let unicode_err = try adb_type_text("DEVBINDER", "한글 테스트")
+                    assert unicode_err.is_err()
+                    if unicode_err is .Err(TransportError { message }) {
+                        assert message.contains("Failure calling service")
+                    }
+
+                    let idle_err = try adb_dump_ui_xml("DEVIDLE")
+                    assert idle_err.is_err()
+                    if idle_err is .Err(TransportError { message }) {
+                        assert message.contains("could not get idle state")
+                        assert message.contains("settle")
+                    }
+                }
+            }
+
+            match client_res {
+                .Ok(_) => {
+                    let cmds = std.tasks.Task.join_ok(move srv)
+                    assert cmds.len() == 15u64
+                    assert cmds[1].contains("cmd clipboard set-text 'abcdefghijklmnopqr'")
+                    assert cmds[2].contains("input keycombination 113 50")
+                    assert cmds[4].contains("cmd clipboard set-text 'abcdefghijklmnopqr'")
+                    assert cmds[5].contains("input keyevent 279")
+                    assert cmds[7].contains("cmd clipboard set-text '0123456789abcdefghij'")
+                    assert cmds[8].contains("input text 0123456789ab")
+                    assert cmds[9].contains("input text cdefghij")
+                    assert cmds[11].contains("cmd clipboard set-text '한글 테스트'")
+                }
+                .Err(e) => {
+                    std.tasks.Task.cancel(move srv)
+                    fail e
+                }
+            }
+        }
+    }
+}

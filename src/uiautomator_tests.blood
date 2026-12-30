@@ -77,3 +77,105 @@ test "uiautomator handles unicode hangul entities and password redaction" {
     assert nodes[3].content_desc == .None
     assert nodes[3].flags.password == .Some(true)
 }
+
+test "uiautomator recovers wrapped single-child row title and sibling overlay labels for snapshot -i" {
+    let xml = r#"<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.example.shop" bounds="[0,0][1080,2400]">
+    <node class="android.widget.LinearLayout" package="com.example.shop" clickable="true" enabled="true" bounds="[20,100][500,220]">
+      <node class="android.widget.TextView" package="com.example.shop" text="Wrapped Action" enabled="true" bounds="[20,100][500,220]" />
+    </node>
+    <node class="android.widget.LinearLayout" package="com.example.shop" clickable="true" enabled="true" bounds="[20,240][1060,380]">
+      <node class="android.widget.TextView" package="com.example.shop" resource-id="com.example.shop:id/subtitle" text="Secondary detail" enabled="true" bounds="[40,310][600,360]" />
+      <node class="android.widget.TextView" package="com.example.shop" resource-id="com.example.shop:id/row_title" text="Primary Row" enabled="true" bounds="[40,250][600,300]" />
+    </node>
+    <node class="android.view.View" package="com.example.shop" content-desc="Filter" enabled="true" bounds="[45,420][169,544]" />
+    <node class="android.widget.Button" package="com.example.shop" clickable="true" enabled="true" bounds="[45,420][169,544]" />
+    <node class="android.view.View" package="com.example.shop" enabled="true" bounds="[180,420][394,544]">
+      <node class="android.widget.TextView" package="com.example.shop" text="Price" enabled="true" bounds="[225,462][309,503]" />
+    </node>
+    <node class="android.widget.Button" package="com.example.shop" clickable="true" enabled="true" bounds="[180,420][394,544]" />
+    <node class="android.widget.TextView" package="com.example.shop" text="Sibling" enabled="true" bounds="[45,580][300,660]" />
+    <node class="android.widget.Button" package="com.example.shop" clickable="true" enabled="true" bounds="[45,580][300,660]">
+      <node class="android.widget.TextView" package="com.example.shop" text="OwnChild" enabled="true" bounds="[45,580][300,660]" />
+    </node>
+  </node>
+</hierarchy>"#
+
+    let screen = ScreenSize { width: 1080, height: 2400 }
+    let (raw_nodes, display_nodes, cap_screen, cap_pkg, _) = parse_uiautomator_snapshot_nodes(xml, .Some(screen))
+    let formatted = format_elements(display_nodes, FormatOptions {}).elements
+    assert formatted.contains("<LinearLayout /> \"Wrapped Action\"")
+    assert formatted.contains("<LinearLayout /> \"Primary Row\"")
+    assert formatted.contains("<Button /> \"Filter\"")
+    assert formatted.contains("<Button /> \"Price\"")
+    assert formatted.contains("<Button /> \"OwnChild\"")
+    assert !formatted.contains("<Button /> \"Sibling\"")
+
+    assert display_nodes[1].text == .Some("Wrapped Action")
+    assert display_nodes[3].text == .Some("Primary Row")
+    assert display_nodes[7].text == .Some("Filter")
+    assert display_nodes[10].text == .Some("Price")
+    assert display_nodes[12].text == .Some("OwnChild")
+    assert raw_nodes[1].text.is_none()
+    assert raw_nodes[7].text.is_none()
+
+    let stamped_els: Vec<InteractElement> = Vec.with_capacity(raw_nodes.len())
+    let idx: u64 = 0
+    for node in raw_nodes {
+        let el = InteractElement.from_structured_node(node)
+        el.ref_id = .Some("e$idx")
+        stamped_els.push(move el)
+        idx += 1
+    }
+    assert stamped_els[1].frame == Frame { x: 20, y: 100, width: 480, height: 120 }
+    assert stamped_els[7].frame == Frame { x: 45, y: 420, width: 124, height: 124 }
+
+    let snap = SnapshotScreen {
+        seq: 1,
+        size: cap_screen,
+        app: cap_pkg,
+        elements: stamped_els,
+        formatted: .Some(formatted),
+    }
+    let compact_i = format_snapshot_compact(snap, true)
+    assert compact_i.contains("[e1] view \"Wrapped Action\"")
+    assert compact_i.contains("[e3] view \"Primary Row\"")
+    assert compact_i.contains("[e7] button \"Filter\"")
+    assert compact_i.contains("[e10] button \"Price\"")
+    assert compact_i.contains("[e12] button \"OwnChild\"")
+    assert !compact_i.contains("\"Sibling\"")
+
+    let md_i = format_snapshot_markdown(snap, true)
+    assert md_i.contains("**[e7]** button \"Filter\"")
+    assert md_i.contains("**[e10]** button \"Price\"")
+
+    let disp = display_elements_for_snapshot(snap, true)
+    assert disp.len() == snap.elements.len()
+    assert disp[7].frame == Frame { x: 45, y: 420, width: 124, height: 124 }
+    assert disp[7].ref_id == .Some("e7")
+    assert disp[7].text == .Some("Filter")
+}
+
+test "uiautomator sibling recovery does not cross hierarchy windows or label page containers" {
+    let multi_xml = r#"<displays><display id="0">
+  <window active="false" layer="2" type="TYPE_APPLICATION">
+    <hierarchy rotation="0">
+      <node class="android.widget.TextView" package="com.example.shop" text="PopupLabel" enabled="true" bounds="[45,256][169,380]" />
+    </hierarchy>
+  </window>
+  <window title="Shop" active="true" layer="1" type="TYPE_APPLICATION">
+    <hierarchy rotation="0">
+      <node class="android.widget.Button" package="com.example.shop" clickable="true" enabled="true" bounds="[45,256][169,380]" />
+      <node class="android.widget.FrameLayout" package="com.example.shop" clickable="true" enabled="true" bounds="[0,0][1080,2000]">
+        <node class="android.widget.TextView" package="com.example.shop" text="PageHeading" enabled="true" bounds="[20,40][400,100]" />
+      </node>
+    </hierarchy>
+  </window>
+</display></displays>"#
+
+    let screen = ScreenSize { width: 1080, height: 2400 }
+    let (_, display_nodes, _, _, _) = parse_uiautomator_snapshot_nodes(multi_xml, .Some(screen))
+    let formatted = format_elements(display_nodes, FormatOptions {}).elements
+    assert !formatted.contains("<Button /> \"PopupLabel\"")
+    assert !formatted.contains("<FrameLayout /> \"PageHeading\"")
+}

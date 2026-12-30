@@ -1,5 +1,11 @@
 namespace phone_cli_blood
 
+test "cli version constant and root usage report 0.4.0" {
+    assert VERSION == "0.4.0"
+    let p_ver = parse_cli_args(["--version"])?
+    assert p_ver.command is CliCommand.Version
+}
+
 test "cli parses global flags anywhere in argv" {
     let args1: Vec<str> = ["snapshot", "-i", "--device", "emulator-5578", "--json", "--session=s1"]
     let p1 = parse_cli_args(args1)?

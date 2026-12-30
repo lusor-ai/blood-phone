@@ -7,7 +7,7 @@ BASE_URL="${BLOOD_PHONE_BASE_URL:-https://github.com/lusor-ai/blood-phone/releas
 
 HELPER_VERSION_RAW="${PHONE_CLI_HELPER_VERSION:-}"
 HELPER_BASE_RAW="${PHONE_CLI_HELPER_BASE_URL:-}"
-HELPER_VERSION="${HELPER_VERSION_RAW:-0.7.0}"
+HELPER_VERSION="${HELPER_VERSION_RAW:-0.7.3}"
 HELPER_BASE_URL="${HELPER_BASE_RAW:-https://github.com/lusor-ai/phone-cli/releases}"
 HELPER_DIR="${BLOOD_PHONE_HELPER_DIR:-$HOME/.blood-phone/bin}"
 HELPER_DEST="${HELPER_DIR}/phone"

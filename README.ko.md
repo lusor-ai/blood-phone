@@ -40,11 +40,11 @@ Blood로 만든 최초의 폰 제어 도구입니다. 터미널이나 MCP에서 
 - **바이너리 크기.** 1.53 MiB stripped (`1,605,008` 바이트, Linux x86_64)
 - **콜드 스타트.** 중앙값 1.17 ms (`--version`, 25회 실행)
 - **의존성.** 외부 Blood 패키지 0개, `std.Unsafe` 0건, C FFI 0건, Blood TLS 0건
-- **프로토콜.** 고정 인자 로컬 Android `adb`, Xcode 없는 iOS 27+ 컴패니언 `phone` 헬퍼 (USB, Wi-Fi, Tailscale), 루프백 HTTP iPhone WebDriverAgent (`--wda-url`), stdio JSON-RPC 2.0 MCP (11개 도구)
+- **프로토콜.** 고정 인자 로컬 Android `adb` (폰, 태블릿, Android TV, Fire TV, Wear OS), Xcode 없는 iOS 27+ 컴패니언 `phone` 헬퍼 (USB, Wi-Fi, Tailscale), 네이티브 `vphone` 3.x (`3.6.0`) 및 `vphone-blood` Unix 도메인 소켓 (`~/.vphone/machines/*/vphone.sock`, `--vphone-sock`, `VPHONE_SOCK`), 루프백 HTTP iPhone WebDriverAgent (`--wda-url`), stdio JSON-RPC 2.0 MCP (12개 도구)
 
 ### Appium 4.1.0과 비교
 
-| 항목 | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.2.0 | 차이 |
+| 항목 | Appium 4.1.0 (`xcuitest` + `uiautomator2`) | `blood-phone` 0.4.0 | 차이 |
 | --- | ---: | ---: | ---: |
 | 설치 용량 | 142 MiB (15,419개 파일) | 1.53 MiB (단일 바이너리) | 93배 작음 |
 | 콜드 `--version` 실행 시간 (25회 중앙값) | 621 ms | 1.17 ms | 500배 이상 빠름 |
@@ -68,6 +68,12 @@ curl -fsSL https://raw.githubusercontent.com/lusor-ai/blood-phone/main/install.s
 npx -y blood-phone devices
 npx -y blood-phone doctor
 npx -y blood-phone read -i
+```
+
+또는 MIT Pi 확장과 스킬(`pi-blood-phone`, `/blood-phone` 및 `blood_phone_*` 도구 11개)을 설치합니다:
+
+```sh
+pi install npm:pi-blood-phone
 ```
 
 연결 환경을 확인하고 화면을 읽습니다:
@@ -107,10 +113,17 @@ blood-phone snapshot -i
 blood-phone snapshot --format md
 blood-phone read -i
 
-# 스냅샷 참조, 좌표, 또는 0-기반 실시간 선택자로 탭하기
+# 스냅샷 참조, 좌표, 또는 0-기반 실시간 선택자로 탭 및 길게 누르기
 blood-phone tap e4 --seq 1
 blood-phone tap 540 659
 blood-phone tap --text "Network & internet" --index 0
+blood-phone long-tap e4 --seq 1 --ms 800
+
+# 로컬 vphone 3.x 또는 vphone-blood Unix 소켓 직접 지정
+blood-phone --vphone-sock ~/.vphone/machines/ios27/vphone.sock devices
+blood-phone --vphone-sock ~/.vphone/machines/ios27/vphone.sock apps --filter running
+blood-phone --vphone-sock ~/.vphone/machines/ios27/vphone.sock apps --bundle-id com.apple.Preferences
+blood-phone --vphone-sock ~/.vphone/machines/ios27/vphone.sock snapshot -i
 
 # 포커스된 입력창 또는 대상 요소에 텍스트 입력
 blood-phone type "wifi"
@@ -155,7 +168,8 @@ blood-phone format --file bench/fixtures/medium_feed.xml --format markdown --seq
 
 | 플래그 | 설명 |
 | --- | --- |
-| `-d`, `--device <id-or-name>` | 여러 기기가 연결된 경우 Android 시리얼, iOS 27+ UDID 또는 기기 이름, 또는 루프백 WDA URL을 지정합니다. |
+| `-d`, `--device <id-or-name>` | 여러 기기가 연결된 경우 Android 시리얼, iOS 27+ UDID 또는 기기 이름, `vphone:<vm>` ID, 또는 루프백 WDA URL을 지정합니다. |
+| `--vphone-sock <path>` | 로컬 `vphone` 3.x 또는 `vphone-blood` Unix 도메인 소켓(`vphone.sock`, `VPHONE_SOCK` 환경 변수 지원)을 지정합니다. |
 | `--wda-url <url>` | iPhone WebDriverAgent 루프백 `http://` URL (`127.0.0.1`, `localhost`, `[::1]`)을 지정합니다. |
 | `--session`, `--id <name>` | 턴 간 스냅샷 유지를 위한 세션 이름입니다 (기기별 자동 기본값 사용). |
 | `--format <fmt>` | 출력 형식: `compact`, `markdown` (별칭 `md`), `json`. |
@@ -167,16 +181,18 @@ blood-phone format --file bench/fixtures/medium_feed.xml --format markdown --seq
 
 | 명령어 | 요약 |
 | --- | --- |
-| `devices` | 로컬 Android (`adb`), Xcode 없는 iOS 27+ (네이티브 헬퍼), 루프백 iPhone (WDA) 기기 목록을 표시합니다. |
-| `doctor` | Blood 런타임, Android `adb`, Xcode 없는 iOS 27+ 헬퍼, 루프백 iPhone WDA 준비 상태를 확인합니다. |
-| `snapshot` (`tree`) | 단조 증가 `seq`와 `e0..eN` 참조로 UI 트리를 읽습니다. `-i`는 상호작용 요소만 표시합니다. |
+| `devices` | 로컬 Android (`adb`), Xcode 없는 iOS 27+ (네이티브 헬퍼), 로컬 `vphone.sock`, 루프백 iPhone (WDA) 기기 목록과 `formFactor`, `deviceOs` 메타데이터를 표시합니다. |
+| `doctor` | Blood 런타임, Android `adb`, Xcode 없는 iOS 27+ 헬퍼, 로컬 `vphone.sock`, 루프백 iPhone WDA 준비 상태를 확인합니다. |
+| `snapshot` (`tree`) | 단조 증가 `seq`와 `e0..eN` 참조로 UI 트리를 읽습니다. `-i`는 상호작용 요소만 표시하며 Android 래퍼 자식, 행, 동일 경계 형제 오버레이 라벨을 좌표 변경이나 중복 참조 없이 복구합니다. |
 | `read` | UI 트리를 `seq` 및 `e0..eN` 참조가 포함된 Markdown으로 읽습니다. |
-| `tap` | 스냅샷 참조(`e0 --seq 1`), 좌표(`x y`), 또는 0-기반 실시간 선택자(`--text`, `--desc`, `--res`, `--index`)로 탭합니다. |
-| `type` | 포커스된 필드나 대상 요소에 ASCII 또는 Unicode 텍스트를 입력합니다(`--ref`, `--seq`, `--clear`, `--submit`). |
+| `tap` | 스냅샷 참조(`e0 --seq 1`), 좌표(`x y`), 또는 0-기반 실시간 선택자(`--text`, `--desc`, `--res`, `--index`)로 탭합니다. `--long [--ms <50..10000>]`으로 길게 누를 수 있습니다. |
+| `long-tap` | 스냅샷 참조, 좌표, 또는 0-기반 실시간 선택자로 길게 누릅니다(`--ms 50..10000`, 기본값 `600`). |
+| `type` | 포커스된 필드나 대상 요소에 ASCII 또는 Unicode 텍스트를 입력합니다(`--ref`, `--seq`, `--clear`, `--submit`). Android에서 탭 문자(`\t`)를 사전 거부하고, 12자 단위 간격 입력과 16자 이상 SDK 인식 클립보드 붙여넣기 폴백을 지원합니다. |
 | `swipe` | 방향(`up`, `down`, `left`, `right`) 또는 좌표(`x1 y1 x2 y2`)와 `--ms`로 스와이프합니다. |
 | `scroll` | 지정한 방향으로 `[0.05, 0.95]` 범위의 `--amount`만큼 스크롤합니다. |
-| `press` | `home`, `back`, `enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `recent`, `search`, `volume-up`, `volume-down`, `power` 키를 입력합니다. |
+| `press` | 모바일, TV, 워치 리모컨 키(`home`, `back`, `enter`, `backspace`, `tab`, `space`, `escape`, `up`, `down`, `left`, `right`, `dpad-center`, `menu`, `recent`, `search`, `volume-up`, `volume-down`, `mute`, `power`, `play-pause`, `media-play`, `media-pause`, `media-next`, `media-prev`, `rewind`, `fast-forward`, `channel-up`, `channel-down`, `captions`, `guide`, `info`, `stem-primary`, `stem-1`, `stem-2`, `stem-3`, `sleep`, `wakeup`)를 입력합니다. |
 | `open` | 앱 별칭, Android 패키지 또는 iOS 번들 ID, 검증된 URL을 엽니다. |
+| `apps` | `vphone` 세션의 게스트 앱 목록을 조회합니다(`--filter all\|user\|system\|running`, `3.6.0` `--bundle-id <id>` 조회 및 `3.5.x` 폴백 지원). |
 | `screenshot` | PNG 스크린샷을 파일로 저장하거나 RFC 4648 base64 (`--base64`)로 출력합니다. |
 | `mcp` | 개행 구분 stdio JSON-RPC 2.0 MCP 서버를 실행합니다. |
 | `format` | Android `uiautomator dump` XML 파일을 오프라인에서 파싱하고 포매팅합니다. |
@@ -192,7 +208,7 @@ claude mcp add blood-phone -- npx -y blood-phone mcp
 codex mcp add blood-phone -- npx -y blood-phone mcp
 ```
 
-또는 [Cursor](https://cursor.com/en/install-mcp?name=blood-phone&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImJsb29kLXBob25lIiwibWNwIl19)나 [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=blood-phone&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22blood-phone%22%2C%22mcp%22%5D%7D)에서 원클릭으로 설치하세요. Claude Code에서는 `/plugin install blood-phone --marketplace lusor-ai/blood-phone`도 지원합니다.
+또는 [Cursor](https://cursor.com/en/install-mcp?name=blood-phone&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImJsb29kLXBob25lIiwibWNwIl19)나 [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=blood-phone&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22blood-phone%22%2C%22mcp%22%5D%7D)에서 원클릭으로 설치하세요.
 
 직접 설정할 경우 모든 stdio MCP 호스트에 아래 구성을 추가합니다:
 
@@ -209,28 +225,30 @@ codex mcp add blood-phone -- npx -y blood-phone mcp
 
 `install.sh`로 네이티브 바이너리를 설치했다면 `"command": "blood-phone"`, `"args": ["mcp"]`로 지정해 Node 시작 오버헤드를 없앨 수 있습니다.
 
-### 제공 MCP 도구 (11개)
+### 제공 MCP 도구 (12개)
 
 | 도구 | 파라미터 | 설명 |
 | --- | --- | --- |
-| `phone_devices` | `wdaUrl?` | 로컬 Android 및 루프백 iPhone 기기 목록 조회. |
-| `phone_doctor` | `wdaUrl?` | 로컬 드라이버 준비 상태 확인. |
-| `phone_snapshot` | `interactive?`, `format?` (`compact`, `markdown`, `json`), `device?`, `wdaUrl?`, `session?` | 세대별 UI 스냅샷 캡처. |
-| `phone_read` | `interactive?`, `device?`, `wdaUrl?`, `session?` | 화면을 깔끔한 Markdown으로 캡처. |
-| `phone_tap` | `ref?`, `seq?`, `x?`, `y?`, `text?`, `desc?`, `res?`, `index?`, `device?`, `wdaUrl?`, `session?` | 참조, 좌표, 또는 0-기반 실시간 선택자로 탭. |
-| `phone_type` | `text`, `ref?`, `seq?`, `targetText?`, `desc?`, `res?`, `index?`, `clear?`, `submit?`, `device?`, `wdaUrl?`, `session?` | 포커스된 입력창 또는 대상 요소에 입력. |
-| `phone_swipe` | `direction?`, `x1?`, `y1?`, `x2?`, `y2?`, `ms?`, `device?`, `wdaUrl?`, `session?` | 방향 또는 좌표로 스와이프. |
-| `phone_scroll` | `direction`, `amount?`, `device?`, `wdaUrl?`, `session?` | 현재 화면 스크롤. |
-| `phone_press` | `key`, `device?`, `wdaUrl?`, `session?` | 하드웨어 또는 키보드 키 입력. |
-| `phone_open` | `target`, `device?`, `wdaUrl?`, `session?` | 앱 별칭, 패키지/번들 ID, 또는 URL 열기. |
-| `phone_screenshot` | `device?`, `wdaUrl?`, `session?` | PNG 스크린샷을 캡처해 인라인 MCP `image` 블록으로 반환 (호스트 파일 미생성). |
+| `phone_devices` | `vphoneSock?`, `wdaUrl?` | 로컬 Android, Xcode 없는 iOS 27+, `vphone.sock`, 루프백 iPhone 기기 목록 조회. |
+| `phone_doctor` | `vphoneSock?`, `wdaUrl?` | 로컬 드라이버 준비 상태 확인. |
+| `phone_snapshot` | `interactive?`, `format?` (`compact`, `markdown`, `json`), `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 세대별 UI 스냅샷 캡처. |
+| `phone_read` | `interactive?`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 화면을 깔끔한 Markdown으로 캡처. |
+| `phone_tap` | `ref?`, `seq?`, `x?`, `y?`, `text?`, `desc?`, `res?`, `index?`, `long?`, `ms?`, `durationMs?`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 참조, 좌표, 또는 0-기반 실시간 선택자로 탭 (또는 `long: true` / `ms` 지정 시 길게 누르기). |
+| `phone_long_tap` | `ref?`, `seq?`, `x?`, `y?`, `text?`, `desc?`, `res?`, `index?`, `ms?`, `durationMs?`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 참조, 좌표, 또는 0-기반 실시간 선택자로 길게 누르기 (`50..10000` ms, 기본값 `600`). |
+| `phone_type` | `text`, `ref?`, `seq?`, `targetText?`, `desc?`, `res?`, `index?`, `clear?`, `submit?`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 포커스된 입력창 또는 대상 요소에 입력. |
+| `phone_swipe` | `direction?`, `x1?`, `y1?`, `x2?`, `y2?`, `ms?`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 방향 또는 좌표로 스와이프. |
+| `phone_scroll` | `direction`, `amount?`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 현재 화면 스크롤. |
+| `phone_press` | `key`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 모바일, TV, 또는 워치 리모컨 키 입력. |
+| `phone_open` | `target`, `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | 앱 별칭, 패키지/번들 ID, 또는 URL 열기. |
+| `phone_screenshot` | `device?`, `vphoneSock?`, `wdaUrl?`, `session?` | PNG 스크린샷을 캡처해 인라인 MCP `image` 블록으로 반환 (호스트 파일 미생성). |
 
 `stale_ref` 발생 시 `tools/call`은 `isError: true`와 함께 `content`의 최신 화면 텍스트 및 `structuredContent`의 전체 최신 스냅샷 객체(`expectedSeq`, `currentSeq`, `screen`)를 반환하므로 호출자가 한 턴에 새 참조를 골라 재시도할 수 있습니다.
 
 ## 아키텍처와 안전 경계
 
-- **Android (`src/adb.blood`).** `std.sys.Process`를 통한 고정 인자 `adb` 호출을 사용합니다. Wi-Fi (`adb connect` 및 무선 디버깅), USB `adb`, Android 에뮬레이터를 모두 지원합니다.
-- **iPhone iOS 27+ Xcode 없음 (`src/ios_native.blood`).** [phone-cli](https://github.com/lusor-ai/phone-cli)의 컴패니언 `phone` 바이너리를 30초 타임아웃의 고정 인자 `std.sys.Process` 호출(셸 보간 없음)로 실행합니다. USB, Wi-Fi, Tailscale에서 Xcode와 WebDriverAgent 없이 동작하며 `blood-phone` 자체의 `~/.blood-phone/sessions/` 참조 저장소, `stale_ref` 복구, Markdown 출력, 11개 도구 stdio MCP 서버를 그대로 유지합니다.
+- **Android (`src/adb_socket.blood`, `src/adb.blood`, `src/uiautomator.blood`).** `std.sys.Net` 및 `std.sys.Poll`로 로컬 ADB 데몬 TCP 소켓(`127.0.0.1:5037`)에 직접 연결하며, 데몬이 응답하지 않으면 `std.sys.Process` 고정 인자 `adb`로 자동 폴백합니다. Wi-Fi (`adb connect` 및 무선 디버깅), USB `adb`, Android 에뮬레이터를 모두 지원합니다. 탭 문자(`\t`) 사전 거부, 12자 간격 분할 입력, 16자 이상 SDK 인식 클립보드 붙여넣기(`Ctrl+V` API 33+ / `KEYCODE_PASTE`) 및 자동 폴백, Binder `Failure calling service` 감지, `uiautomator dump` 유휴 상태 오류 안내, `snapshot -i` 래퍼/행/동일 경계 형제 오버레이 라벨 복구를 포함합니다.
+- **iPhone iOS 27+ Xcode 없음 (`src/ios_native.blood`).** [phone-cli](https://github.com/lusor-ai/phone-cli) (`0.7.3` 기본 고정)의 컴패니언 `phone` 바이너리를 30초 타임아웃의 고정 인자 `std.sys.Process` 호출(셸 보간 없음)로 실행합니다. USB, Wi-Fi, Tailscale에서 Xcode와 WebDriverAgent 없이 동작하며 `blood-phone` 자체의 `~/.blood-phone/sessions/` 참조 저장소, `stale_ref` 복구, Markdown 출력, 12개 도구 stdio MCP 서버를 그대로 유지합니다.
+- **로컬 `vphone` Unix 도메인 소켓 (`src/vphone.blood`).** `~/.vphone/machines/*/vphone.sock` 및 `--vphone-sock` / `VPHONE_SOCK`을 탐지하며 `vphone` 3.x (`3.6.0` 검증, `apps.list` `bundle_id` 조회 및 `3.5.x` 폴백 포함)와 `vphone-blood` (`3.6.0` ABI) JSON-RPC 2.0을 모두 지원합니다.
 - **iPhone iOS 27 미만 및 시뮬레이터 (`src/wda.blood`).** `std.sys.Net` 및 `std.sys.Poll`로 루프백 TCP (`http://127.0.0.1:8100`, `http://localhost:8100`, `http://[::1]:8100`) 위 평문 HTTP/1.1을 사용합니다. 격리 터널 (`--wda-url`), USB `iproxy`, iOS 시뮬레이터에서 동작하며 비루프백 호스트나 자격 증명이 포함된 URL을 거부합니다.
 - **타입 이펙트 (`src/interact.blood`, `src/mcp.blood`).** 기기 I/O를 Blood `service DeviceTransport` 이펙트로, MCP 디스패치를 `service McpExecutor`로 모델링해 호스트 I/O 없이 모든 테스트를 결정적으로 실행합니다.
 - **격리된 세션 상태 (`src/session.blood`).** `~/.blood-phone/sessions/` (`0700` 디렉터리, `0600` 파일, 논블로킹 배타 잠금, `lstat` 심볼릭 링크 거부, 기기 불일치 시 fail-closed)에 턴 간 스냅샷을 원자적으로 저장합니다.
@@ -262,6 +280,6 @@ Linux x86_64 (AMD EPYC 7F72, Blood `0.0.22`, `rustc 1.94.1`, `bun 1.4.4`, `node 
 
 ## 라이선스
 
-MIT. [LICENSE](LICENSE) 및 [NOTICE](NOTICE)를 참고하세요.
+MIT. [LICENSE](LICENSE) 및 [NOTICE](NOTICE).
 
 **만든 이유.** [Lusor](https://lusor.ai)는 AI 에이전트가 실제 iPhone과 Android 폰을 제어할 수 있도록 돕는 플랫폼을 만듭니다. 외부 의존성이 전혀 없는 폰 제어 CLI와 MCP 서버를 Blood로 만들면 얼마나 작고 빨라질 수 있는지 직접 검증하고자 만들었습니다.

@@ -556,13 +556,20 @@ pub fn current_adb_socket_addr() -> Result<(std.sys.SocketAddr, str), str> needs
     }
 }
 
+/// Outcome of an Android shell command separating device/command rejections from transport/timeout failures.
+pub enum AdbShellOutcome {
+    Ok { stdout: str, stderr: str },
+    CommandFailed { message: str },
+    TransportFailed { message: str },
+}
+
 /// Runs a checked Android shell command over the native ADB TCP socket, returning `.None` when the
 /// daemon is unreachable so the caller can fall back to the `adb` binary cleanly.
-pub fn try_adb_socket_shell_checked(
+pub fn try_adb_socket_shell_outcome(
     serial: str,
     shell_args: Vec<str>,
     label: str,
-) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+) -> Option<AdbShellOutcome> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
     let addr = match current_adb_socket_addr() {
         .Ok((a, _)) => a,
         .Err(_) => return .None,
@@ -573,7 +580,11 @@ pub fn try_adb_socket_shell_checked(
     let raw = match raw_res {
         .Ok(out) => out,
         .Err(AdbSocketError.Unreachable { .. }) => return .None,
-        .Err(err) => fail TransportError { message: "adb $label failed: ${adb_socket_err_msg(err)}" },
+        .Err(err) => {
+            return .Some(AdbShellOutcome.TransportFailed {
+                message: "adb $label failed: ${adb_socket_err_msg(err)}",
+            })
+        }
     }
     let (stdout, code_opt) = split_adb_shell_exit_marker(raw)
     let .Some(exit_code) = code_opt else {
@@ -583,16 +594,33 @@ pub fn try_adb_socket_shell_checked(
         } else {
             " (partial output: ${first_diag_line(stdout, "", std.sys.Exit.Unknown)})"
         }
-        fail TransportError {
+        return .Some(AdbShellOutcome.TransportFailed {
             message: "adb $label failed: transport closed before exit status marker$suffix",
-        }
+        })
     }
     if exit_code != 0 || has_android_shell_error(stdout) {
         let exit_st = std.sys.Exit.Code { code: std.num.clamp(exit_code, 0, 255).to_u8() }
         let detail = first_diag_line(stdout, "", exit_st)
-        fail TransportError { message: "adb $label failed: $detail" }
+        return .Some(AdbShellOutcome.CommandFailed { message: "adb $label failed: $detail" })
     }
-    .Some(stdout)
+    .Some(AdbShellOutcome.Ok { stdout, stderr: "" })
+}
+
+/// Runs a checked Android shell command over the native ADB TCP socket, returning `.None` when the
+/// daemon is unreachable so the caller can fall back to the `adb` binary cleanly.
+pub fn try_adb_socket_shell_checked(
+    serial: str,
+    shell_args: Vec<str>,
+    label: str,
+) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { TransportError } {
+    let .Some(outcome) = try_adb_socket_shell_outcome(serial, shell_args, label) else {
+        return .None
+    }
+    match outcome {
+        AdbShellOutcome.Ok { stdout, .. } => .Some(stdout),
+        AdbShellOutcome.CommandFailed { message } => fail TransportError { message },
+        AdbShellOutcome.TransportFailed { message } => fail TransportError { message },
+    }
 }
 
 /// Lists attached Android devices via native ADB TCP socket, returning `.None` if unreachable.

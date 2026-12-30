@@ -655,6 +655,79 @@ pub fn escape_inline_text(raw: str) -> str {
     out.to_str() catch { std.Malformed { .. } => raw.clone() }
 }
 
+priv fn extract_formatted_line_label(raw_line: str) -> Option<str> {
+    let line = raw_line.trim()
+    if !line.starts_with("[") {
+        return .None
+    }
+    let sep_opt: Option<u64> = try { .Some(line.find(" /> ")?) } catch { NotFound { .. } => .None }
+    let .Some(sep) = sep_opt else { return .None }
+    let after = line[sep + 4..line.len()]
+    if !after.starts_with("\"") {
+        return .None
+    }
+    let n = after.len()
+    let i: u64 = 1
+    let escaped = false
+    let end_quote: Option<u64> = .None
+    while i < n {
+        let b = after.byte(i)
+        if escaped {
+            escaped = false
+        } else if b == '\\' {
+            escaped = true
+        } else if b == '"' {
+            end_quote = .Some(i)
+            break
+        }
+        i += 1
+    }
+    let .Some(eq) = end_quote else { return .None }
+    let token = after[0..eq + 1]
+    let parsed = std.json.Value.parse(token) catch { std.json.Bad { .. } => return .None }
+    parsed.as_str()
+}
+
+/// Builds display elements for snapshot formatting, hydrating recovered Android display labels
+/// from `screen.formatted` under `-i` without altering stored elements, bounds, or refs.
+pub fn display_elements_for_snapshot(
+    screen: SnapshotScreen,
+    interactive_only: bool,
+) -> Vec<InteractElement> {
+    if !interactive_only {
+        return screen.elements.clone()
+    }
+    let .Some(fmt) = screen.formatted else {
+        return screen.elements.clone()
+    }
+    let all_lines = fmt.lines()
+    let start_idx: u64 = if !all_lines.is_empty() && all_lines[0].starts_with("Text escapes: ") {
+        1u64
+    } else {
+        0u64
+    }
+    let line_count = if all_lines.len() >= start_idx { all_lines.len() - start_idx } else { 0u64 }
+    if line_count != screen.elements.len() {
+        return screen.elements.clone()
+    }
+    let out: Vec<InteractElement> = Vec.with_capacity(screen.elements.len())
+    let idx: u64 = 0
+    for el in screen.elements {
+        if el.text.is_none() && el.desc.is_none() && el.class_name.starts_with("android.") {
+            if extract_formatted_line_label(all_lines[start_idx + idx]) is .Some(name) {
+                let copy = el.clone()
+                copy.text = .Some(name)
+                out.push(move copy)
+                idx += 1
+                continue
+            }
+        }
+        out.push(el.clone())
+        idx += 1
+    }
+    out
+}
+
 /// Formats a SnapshotScreen into compact token-efficient lines (`[e0] button "Settings"`).
 pub fn format_snapshot_compact(screen: SnapshotScreen, interactive_only: bool) -> str {
     let out = std.text.Builder.with_capacity(512)
@@ -670,9 +743,10 @@ pub fn format_snapshot_compact(screen: SnapshotScreen, interactive_only: bool) -
         out.push_str(" screen=${sz.width}x${sz.height}")
     }
 
+    let display_els = display_elements_for_snapshot(screen, interactive_only)
     let shown: u64 = 0
     let idx: u64 = 0
-    for el in screen.elements {
+    for el in display_els {
         if interactive_only && !is_element_interactive(el) {
             idx += 1
             continue
@@ -741,9 +815,10 @@ pub fn format_snapshot_markdown(screen: SnapshotScreen, interactive_only: bool) 
     }
     out.push_byte('\n')
 
+    let display_els = display_elements_for_snapshot(screen, interactive_only)
     let shown: u64 = 0
     let idx: u64 = 0
-    for el in screen.elements {
+    for el in display_els {
         let interactive = is_element_interactive(el)
         if interactive_only && !interactive {
             idx += 1

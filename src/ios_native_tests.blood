@@ -26,15 +26,15 @@ test "ios_native filters devices json strictly to platform ios and driver native
 }
 
 test "ios_native parses doctor ios json and selects ios.native check" {
-    let warn_json = "{\"ok\":false,\"version\":\"0.7.0\",\"ready\":{\"android\":false,\"ios\":false,\"cloud\":false},\"summary\":\"No ready phone\",\"checks\":[{\"id\":\"ios.native\",\"status\":\"warn\",\"detail\":\"usbmuxd not reachable\",\"fix\":\"Start usbmuxd\"},{\"id\":\"ios.wda\",\"status\":\"ok\",\"detail\":\"WDA ready\"}]}"
+    let warn_json = "{\"ok\":false,\"version\":\"0.7.3\",\"ready\":{\"android\":false,\"ios\":false,\"cloud\":false},\"summary\":\"No ready phone\",\"checks\":[{\"id\":\"ios.native\",\"status\":\"warn\",\"detail\":\"usbmuxd not reachable\",\"fix\":\"Start usbmuxd\"},{\"id\":\"ios.wda\",\"status\":\"ok\",\"detail\":\"WDA ready\"}]}"
     let doc_warn = parse_ios_native_doctor_json(warn_json)?
     assert !doc_warn.ok
     assert doc_warn.status == "warn"
     assert doc_warn.detail == "usbmuxd not reachable"
     assert doc_warn.fix == .Some("Start usbmuxd")
-    assert doc_warn.helper_version == .Some("0.7.0")
+    assert doc_warn.helper_version == .Some("0.7.3")
 
-    let ok_json = "{\"ok\":true,\"version\":\"0.7.0\",\"ready\":{\"ios\":true},\"checks\":[{\"id\":\"ios.native\",\"status\":\"ok\",\"detail\":\"1 iOS 27+ device ready\"}]}"
+    let ok_json = "{\"ok\":true,\"version\":\"0.7.3\",\"ready\":{\"ios\":true},\"checks\":[{\"id\":\"ios.native\",\"status\":\"ok\",\"detail\":\"1 iOS 27+ device ready\"}]}"
     let doc_ok = parse_ios_native_doctor_json(ok_json)?
     assert doc_ok.ok
     assert doc_ok.status == "ok"

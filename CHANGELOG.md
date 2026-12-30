@@ -2,6 +2,24 @@
 
 Full release notes are on [GitHub Releases](https://github.com/lusor-ai/blood-phone/releases).
 
+## 0.4.0 (2026-12-30)
+
+### Added
+
+- **vphone 3.6.0 targeted `apps.list` lookup.** Added optional `bundle_id` filtering (`blood-phone apps --bundle-id <id>`) over `vphone.sock` for `vphone-cli 3.6.0` guests, with automatic fallback to `{}` and client-side filtering on `3.5.x` guests that reject the parameter.
+- **Restored README visuals and Korean README.** Persisted `.github/assets/blood-phone-hero.jpg`, `.github/assets/blood-phone-demo.png`, `README.ko.md`, badges, Appium comparison table, and zdoc translation links in the package source.
+
+### Changed
+
+- **Default companion `phone-cli` helper updated to `0.7.3`.** Updated `install.sh` and `bin/blood-phone.js` to fetch and SHA-256-verify `phone-cli v0.7.3` by default.
+- **Updated CI action pins.** Pinned `actions/checkout` to `v7.0.1` and `actions/setup-node` to `v7.2.0` in `.github/workflows/ci.yml`.
+
+### Fixed
+
+- **Android text input reliability and tab safety.** Refused horizontal tab (`\t`) upfront in `validate_adb_text` with a hint pointing to `blood-phone press tab`, chunked `input text` calls to 12 characters with 50 ms inter-chunk pacing, preferred `cmd clipboard set-text` plus SDK-aware paste (`Ctrl+V` on API 33+, `KEYCODE_PASTE` on API < 33) for 16+ character ASCII lines with automatic chunked fallback on non-transport clipboard errors, kept non-ASCII input strictly clipboard-only, and detected case-insensitive Binder `Failure calling service` diagnostics so failed clipboard writes never paste stale content.
+- **Android `uiautomator dump` idle-state guidance.** Added an actionable hint when `uiautomator dump` fails with `could not get idle state` while animations or live media keep the screen moving.
+- **Android `snapshot -i` label recovery.** Recovered display labels on unnamed clickable Jetpack Compose, React Native, and Android View controls from wrapped single children, button or row `TextView`/`ImageView` descendants, and identical-bounds non-actionable sibling overlays without altering bounds or emitting duplicate refs.
+
 ## 0.3.0 (2026-12-29)
 
 ### Added

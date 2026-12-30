@@ -278,8 +278,10 @@ test "session directory accepts 0700 owned by current user and rejects 0755/0777
     }
 }
 
-test "adb text validator rejects empty and NUL bytes" {
+test "adb text validator rejects empty NUL bytes and horizontal tabs" {
     validate_adb_text("hello world")?
+    validate_adb_text("line 1\nline 2")?
+
     let empty_err = false
     try { validate_adb_text("")? } catch { TransportError { .. } => { empty_err = true } }
     assert empty_err
@@ -288,6 +290,54 @@ test "adb text validator rejects empty and NUL bytes" {
     let nul_err = false
     try { validate_adb_text(nul_str)? } catch { TransportError { .. } => { nul_err = true } }
     assert nul_err
+
+    let tab_msg = ""
+    try {
+        validate_adb_text("user\tpass")?
+    } catch {
+        TransportError { message } => { tab_msg = message }
+    }
+    assert tab_msg.contains("tab")
+    assert tab_msg.contains("blood-phone press tab")
+}
+
+test "encode_adb_text_args chunks at 12 chars and splits literal %s" {
+    assert MAX_INPUT_TEXT_CHARS == 12
+    assert ASCII_CLIPBOARD_PASTE_MIN_CHARS == 16
+
+    assert encode_adb_text_args("hello") == ["hello"]
+    assert encode_adb_text_args("123456789012") == ["123456789012"]
+    assert encode_adb_text_args("1234567890123") == ["123456789012", "3"]
+    assert encode_adb_text_args("1234567890123456789012345") == [
+        "123456789012",
+        "345678901234",
+        "5",
+    ]
+    assert encode_adb_text_args("100%s!") == ["100\\%", "s\\!"]
+    assert encode_adb_text_args("a b c") == ["a%sb%sc"]
+    assert encode_adb_text_args("%s%s") == ["\\%", "s\\%", "s"]
+}
+
+test "adb shell error detection catches Binder failures and uiautomator idle-state hint" {
+    assert has_android_shell_error("cmd: Failure calling service clipboard: Broken pipe (-32)\n")
+    assert has_android_shell_error("FAILURE CALLING SERVICE clipboard: Failed transaction (2147483646)")
+    assert has_android_shell_error("ERROR: could not get idle state.")
+    assert !has_android_shell_error("UI hierchary dumped to: /data/local/tmp/ui.xml")
+
+    assert clipboard_unsupported_reason("No shell command implementation.", "").is_some()
+    assert clipboard_unsupported_reason("cmd: Failure calling service clipboard: Broken pipe (-32)", "").is_some()
+    assert clipboard_unsupported_reason("", "cmd: Can't find service: clipboard").is_some()
+    assert clipboard_unsupported_reason("", "").is_none()
+
+    let idle_diag = first_diag_line("ERROR: could not get idle state.\n", "", std.sys.Exit.Code { code: 0u8 })
+    assert idle_diag.contains("could not get idle state")
+    assert idle_diag.contains("settle")
+
+    assert parse_android_sdk_level("34\n") == .Some(34u32)
+    assert parse_android_sdk_level("31") == .Some(31u32)
+    assert parse_android_sdk_level("0") == .None
+    assert parse_android_sdk_level("invalid") == .None
+    assert parse_android_sdk_level("") == .None
 }
 
 test "adb open url validates RFC 3986 scheme rejects unsafe chars and single-quotes shell metacharacters" {

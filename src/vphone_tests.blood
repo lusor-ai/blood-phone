@@ -518,9 +518,9 @@ priv fn mock_vphone_blood_parity_reply(req: std.json.Value, step_idx: u64) -> (s
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"protocol\":\"vphone-blood-v2\"}}\n"
     } else if method == "status" {
         if step_idx < 3u64 {
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"iphone-live\",\"backend\":\"macos-hv\",\"abiVersion\":\"3.5.1\",\"state\":\"running\",\"running\":true}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"iphone-live\",\"backend\":\"macos-hv\",\"abiVersion\":\"3.6.0\",\"state\":\"running\",\"running\":true}}\n"
         } else {
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"iphone-mock\",\"backend\":\"mock\",\"abiVersion\":\"3.5.1\",\"state\":\"running\",\"running\":true}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"name\":\"iphone-mock\",\"backend\":\"mock\",\"abiVersion\":\"3.6.0\",\"state\":\"running\",\"running\":true}}\n"
         }
     } else if method == "snapshot.ui" {
         if step_idx == 3u64 {
@@ -563,8 +563,13 @@ priv fn mock_vphone_blood_parity_reply(req: std.json.Value, step_idx: u64) -> (s
 test "vphone-blood real-session parity forwards coordSpace, swipe/long_press duration, apps.list, and rejects mock/display_fallback" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let p_apps = parse_cli_args(["apps", "--filter", "running"])?
-        assert p_apps.command is CliCommand.Apps { filter: .Some("running") }
+        assert p_apps.command is CliCommand.Apps { filter: .Some("running"), bundle_id: .None }
+        let p_bid = parse_cli_args(["apps", "--bundle-id", "com.apple.Preferences"])?
+        assert p_bid.command is CliCommand.Apps { filter: .None, bundle_id: .Some("com.apple.Preferences") }
+        let p_both = parse_cli_args(["apps", "--filter=user", "--bundle-id=com.apple.mobilesafari"])?
+        assert p_both.command is CliCommand.Apps { filter: .Some("user"), bundle_id: .Some("com.apple.mobilesafari") }
         assert (try parse_cli_args(["apps", "--filter", "bogus"])).is_err()
+        assert (try parse_cli_args(["apps", "--bundle-id", "   "])).is_err()
 
         let (pid, seq) = std.sys.Fs.temp_seed("vpparity")
         let dir = "/tmp/vpparity-$pid-$seq"
@@ -619,7 +624,7 @@ test "vphone-blood real-session parity forwards coordSpace, swipe/long_press dur
 
                 vphone_tap(sock_path, VphoneProtocol.VphoneBloodJsonRpc, Point { x: 196, y: 142 })?
                 vphone_swipe(sock_path, VphoneProtocol.VphoneBloodJsonRpc, Point { x: 196, y: 650 }, Point { x: 196, y: 200 }, 450u32)?
-                let apps = vphone_list_apps(sock_path, VphoneProtocol.VphoneBloodJsonRpc, .Some("running"))?
+                let apps = vphone_list_apps(sock_path, VphoneProtocol.VphoneBloodJsonRpc, .Some("running"), .None)?
                 assert apps.len() == 2u64
                 assert apps[0].bundle_id == "com.apple.Preferences"
                 assert apps[0].name == .Some("Settings")
@@ -677,6 +682,118 @@ test "vphone-blood real-session parity forwards coordSpace, swipe/long_press dur
                 }
                 .Err(e) => {
                     std.tasks.Task.cancel(move srv)
+                    fail e
+                }
+            }
+        }
+    }
+}
+
+test "vphone 3.6.0 apps.list supports bundle_id lookup with clean 3.5.x fallback to empty params" {
+    assert vphone_should_fallback_bundle_id("-32602: unknown field bundle_id")
+    assert vphone_should_fallback_bundle_id("invalid parameters")
+    assert vphone_should_fallback_bundle_id("unsupported argument: bundle_id")
+    assert !vphone_should_fallback_bundle_id("vphone rpc apps.list timed out after 10000ms")
+    assert !vphone_should_fallback_bundle_id("failed to connect to vphone socket")
+    assert !vphone_should_fallback_bundle_id("vphone-blood apps.list returned simulated mock data")
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (pid, seq) = std.sys.Fs.temp_seed("vp360")
+        let dir = "/tmp/vp360-$pid-$seq"
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        defer {
+            let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
+        }
+        let sock_360 = "$dir/vphone-360.sock"
+        let sock_35x = "$dir/vphone-35x.sock"
+        let listener_360 = std.sys.Unix.listen(sock_360, 8)?
+        defer std.sys.Net.close_quiet(move listener_360)
+        let listener_35x = std.sys.Unix.listen(sock_35x, 8)?
+        defer std.sys.Net.close_quiet(move listener_35x)
+
+        scope {
+            let srv_360 = fork {
+                provide { std.sys.Unix.Live } {
+                    let seen: Vec<str> = []
+                    let conn_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.accept(listener_360)
+                    match move conn_res {
+                        .Ok(conn) => {
+                            let line_res: Result<str, TransportError> = try unix_read_line_timeout(conn, 65_536, 2_000, "v360 mock")
+                            if line_res is .Ok(line) {
+                                seen.push(line.clone())
+                                let reply = "{\"ok\":true,\"result\":{\"apps\":[{\"bundle_id\":\"com.apple.Preferences\",\"name\":\"Settings\",\"state\":\"running\"}]}}\n"
+                                let _ = try { socket_send_all(conn, std.bytes.of_str(reply).view_of(), "v360 reply")?; true } catch { TransportError { .. } => false }
+                            }
+                            std.sys.Net.close_quiet(move conn)
+                        }
+                        .Err(_) => {}
+                    }
+                    seen
+                }
+            }
+
+            let srv_35x = fork {
+                provide { std.sys.Unix.Live } {
+                    let seen: Vec<str> = []
+                    let step: u64 = 0
+                    while step < 2u64 {
+                        let conn_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.accept(listener_35x)
+                        match move conn_res {
+                            .Ok(conn) => {
+                                let line_res: Result<str, TransportError> = try unix_read_line_timeout(conn, 65_536, 2_000, "v35x mock")
+                                if line_res is .Ok(line) {
+                                    seen.push(line.clone())
+                                    let reply = if line.contains("\"bundle_id\"") {
+                                        "{\"ok\":false,\"error\":{\"code\":-32602,\"message\":\"unknown field: bundle_id\"}}\n"
+                                    } else {
+                                        "{\"ok\":true,\"result\":{\"apps\":[{\"bundle_id\":\"com.apple.Preferences\",\"name\":\"Settings\",\"state\":\"running\"},{\"bundle_id\":\"com.apple.mobilesafari\",\"name\":\"Safari\",\"state\":\"not_running\"}]}}\n"
+                                    }
+                                    let _ = try { socket_send_all(conn, std.bytes.of_str(reply).view_of(), "v35x reply")?; true } catch { TransportError { .. } => false }
+                                }
+                                std.sys.Net.close_quiet(move conn)
+                            }
+                            .Err(_) => { break }
+                        }
+                        step += 1
+                    }
+                    seen
+                }
+            }
+
+            let client_res: Result<(), TransportError> = try {
+                let apps_360 = vphone_list_apps(
+                    sock_360,
+                    VphoneProtocol.Vphone3x,
+                    .None,
+                    .Some("com.apple.Preferences"),
+                )?
+                assert apps_360.len() == 1u64
+                assert apps_360[0].bundle_id == "com.apple.Preferences"
+                assert apps_360[0].name == .Some("Settings")
+
+                let apps_35x = vphone_list_apps(
+                    sock_35x,
+                    VphoneProtocol.Vphone3x,
+                    .None,
+                    .Some("com.apple.Preferences"),
+                )?
+                assert apps_35x.len() == 1u64
+                assert apps_35x[0].bundle_id == "com.apple.Preferences"
+            }
+
+            match client_res {
+                .Ok(_) => {
+                    let s360 = std.tasks.Task.join_ok(move srv_360)
+                    let s35x = std.tasks.Task.join_ok(move srv_35x)
+                    assert s360.len() == 1u64
+                    assert s360[0].contains("\"bundle_id\":\"com.apple.Preferences\"")
+                    assert s35x.len() == 2u64
+                    assert s35x[0].contains("\"bundle_id\":\"com.apple.Preferences\"")
+                    assert s35x[1].contains("\"params\":{}")
+                }
+                .Err(e) => {
+                    std.tasks.Task.cancel(move srv_360)
+                    std.tasks.Task.cancel(move srv_35x)
                     fail e
                 }
             }
