@@ -21,6 +21,7 @@
   <a href="#벤치마크">벤치마크</a>
 </p>
 
+<!-- Keep these links. Translations will automatically update with the README. -->
 [Deutsch](https://zdoc.app/de/lusor-ai/blood-phone) | 
 [English](README.md) | 
 [Español](https://zdoc.app/es/lusor-ai/blood-phone) | 
@@ -29,7 +30,7 @@
 **한국어** | 
 [Português](https://zdoc.app/pt/lusor-ai/blood-phone) | 
 [Русский](https://zdoc.app/ru/lusor-ai/blood-phone) | 
-[中文](https://zdoc.app/zh/lusor-ai/blood-phone)
+[简体中文](README.zh-CN.md)
 
 ![blood-phone: 터미널에서 iPhone과 Android 폰 제어](.github/assets/blood-phone-hero.jpg)
 
